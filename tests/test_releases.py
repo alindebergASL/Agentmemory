@@ -89,7 +89,6 @@ class Releases(unittest.TestCase):
         self.reconnect()
         stale = self.job.add("Quote prepared from the fee of 4", draft=True).number
         self.assertFalse(self.released(stale))
-        self.assertIn(four, self.owner.open(stale)[0].rests_on)
         self.job.open(five)
         self.assertTrue(self.released(self.job.add("Quote at 5", [stale], draft=True).number))
 
@@ -145,8 +144,12 @@ class Releases(unittest.TestCase):
         five = self.fact("Freight fee is 5 and Northfield still wins", [four])
         self.reconnect()
         self.job.open(five)
-        again = self.job.add("Buy from Northfield", draft=True)
-        self.assertTrue(again.new and again.number != first and self.released(again.number))
+        again = self.job.add("Buy from Northfield", draft=True)     # it could be the first save, sent again
+        self.assertEqual((again.number, again.state), (first, "on hold"))
+        again = self.job.add("Buy from Northfield", [first], draft=True)
+        self.assertTrue(again.new and self.released(again.number))
+        late = self.job.add("Buy from Northfield", [first], draft=True)
+        self.assertEqual((late.new, late.number), (False, again.number))
 
     def test_a_withdrawn_draft_comes_back_only_after_looking_at_why(self):
         four = self.fact("Freight fee is 4")
@@ -154,12 +157,13 @@ class Releases(unittest.TestCase):
         first = self.job.add("Quote at 4", draft=True).number
         self.owner.withdraw(first, "Wrong customer")
         notice = self.memory.db.execute("select max(id), number from entry").fetchone()[1]
-        with self.assertRaisesRegex(NotAllowed, f"#{first}.*#{notice}"):
-            self.job.add("Quote at 4", draft=True)
+        again = self.job.add("Quote at 4", draft=True)
+        self.assertEqual((again.state, self.owner.why_held(again.number)[0][1].number), ("on hold", notice))
         self.job.open(self.fact("Lunch is at noon"))     # not what it had to look at
         self.assertFalse(self.released(self.job.add("Quote at 4", draft=True).number))
         self.reconnect()
         self.job.open(notice)
+        self.assertFalse(self.released(self.job.add("Quote at 4", draft=True).number))
         self.assertTrue(self.released(self.job.add("Quote at 4, right customer", draft=True).number))
 
     def test_the_same_save_from_two_programs_makes_one_entry(self):
@@ -211,16 +215,14 @@ class Releases(unittest.TestCase):
         self.memory.session("planner", "quote").open(thursday)
         self.assertFalse(self.released(self.job.add("Handout for Tuesday", draft=True).number))
 
-    def test_an_unrelated_change_elsewhere_leaves_a_draft_usable(self):
-        tuesday = self.fact("The meeting is on Tuesday")
-        for job in ("quote", "other"):
-            order = self.fact(f"Order 7 is for 10 ({job})")
-            self.job.open(tuesday)
-            s = self.memory.session("planner", job)
-            s.open(order)
-            s.add(f"Order 7 is for 12 ({job})", [order])
-            draft = self.job.add(f"Agenda for Tuesday ({job})", draft=True).number
-            self.assertTrue(self.released(draft))
+    def test_what_another_program_in_the_conversation_opened_counts_unless_the_draft_has_a_list(self):
+        tuesday, order = self.fact("The meeting is on Tuesday"), self.fact("Order 7 is for 10")
+        self.job.open(tuesday)
+        helper = self.memory.session("planner", "quote")
+        helper.open(order)
+        helper.add("Order 7 is for 12", [order])
+        self.assertFalse(self.released(self.job.add("Agenda for Tuesday", draft=True).number))
+        self.assertTrue(self.released(self.job.add("Agenda: Tuesday", draft=True, uses=[tuesday]).number))
 
     def test_a_client_that_may_overlap_calls_has_to_open_its_own_correction(self):
         s = self.memory.session("planner", "chat", in_order=False)
@@ -241,6 +243,115 @@ class Releases(unittest.TestCase):
         s.add("The meeting is on Thursday", [tuesday])
         self.assertFalse(self.released(s.add("Agenda for Tuesday").number))
 
+
+    # The third outside review, and the calls of one reply.
+
+    def test_a_new_draft_in_words_used_before_rests_on_what_the_job_saved(self):
+        self.job.add("Quote freight fee 4", draft=True)
+        pending = self.memory.session("desk").add("Freight quote pending", draft=True).number
+        fee = self.job.add("Confirmed freight fee is 4").number
+        quote = self.job.add("Quote freight fee 4", [pending], draft=True).number
+        self.assertTrue(self.released(quote))
+        self.owner.add("Confirmed freight fee is 5", [fee])
+        self.assertFalse(self.released(quote))
+
+    def test_replacing_a_card_gives_no_credit_for_a_change_that_was_not_opened(self):
+        s = self.memory.session("planner", "chat", in_order=False)
+        four = self.fact("Fee 4 for ground freight to the north depot")
+        s.add("Fee 5 for ground freight to the north depot", [s.find("ground freight")[0].number])
+        late = s.add("Quote freight fee 4")
+        self.assertFalse(self.released(late.number))
+        self.assertEqual(self.owner.why_held(late.number)[0][0].number, four)
+
+    def test_calls_of_one_reply_were_all_written_before_any_was_answered(self):
+        four = self.fact("Freight fee is 4")
+        self.job.open(four)
+        five = self.fact("Freight fee is 5", [four])
+        for uses in (None, [four], [five]):
+            with self.job.reply():
+                self.job.open(five)
+                late = self.job.add(f"Quote at 4 ({uses})", draft=True, uses=uses)
+            self.assertFalse(self.released(late.number))
+            self.job = self.memory.session("planner", "quote")
+        with self.job.reply():
+            self.job.open(five)
+        with self.job.reply():
+            self.assertTrue(self.released(self.job.add("Quote at 5", [late.number], draft=True).number))
+
+    def test_what_a_reply_opens_is_not_taken_to_be_used_in_that_reply(self):
+        fee = self.fact("Freight fee is 4")
+        with self.job.reply():
+            self.job.open(fee)
+            note = self.job.add("Pallets leave dock 2 Tuesday", draft=True).number
+        self.fact("Freight fee is 5", [fee])
+        self.assertTrue(self.released(note))
+
+    def test_a_list_decides_what_holds_a_draft_and_the_rest_only_warns(self):
+        four = self.fact("Freight fee is 4")
+        self.job.open(four)
+        quote = self.job.add("Quote at 4", draft=True, uses=[four]).number
+        note = self.job.add("Pallets leave dock 2 Tuesday", draft=True, uses=[]).number
+        warned = []
+        warn = lambda was, now: warned.append((was.text, now.text))
+        with self.owner.release(note, warn=warn):
+            self.assertEqual(warned, [])
+        five = self.fact("Freight fee is 5", [four])
+        self.assertFalse(self.released(quote))
+        self.assertEqual([(was.number, now.number) for was, now in self.owner.why_held(quote)], [(four, five)])
+        with self.owner.release(note, warn=warn):
+            self.assertEqual(warned, [("Freight fee is 4", "Freight fee is 5")])
+        self.job.open(five)     # a change it had read before writing is no news
+        fixed = self.job.add("Quote at 5", [quote], draft=True, uses=[five]).number
+        with self.owner.release(fixed, warn=lambda *_: self.fail("warned")):
+            pass
+
+    def test_a_list_cannot_leave_out_what_a_held_draft_rested_on(self):
+        four = self.fact("Freight fee is 4")
+        self.job.open(four)
+        quote = self.job.add("Quote at 4", draft=True).number
+        self.fact("Freight fee is 5", [four])
+        self.assertFalse(self.released(self.job.add("Quote at 4, tidier", [quote], draft=True, uses=[]).number))
+
+    def test_a_list_does_not_loosen_the_limits(self):
+        self.owner.allow("planner", ["pay"])
+        self.job.open(self.owner.add("Sam earns 40", labels=["pay"]).number)
+        note = self.job.add("Pallets leave dock 2 Tuesday", draft=True, uses=[]).number
+        self.assertEqual(self.owner.open(note)[0].labels, ("pay",))
+
+    def test_replacing_a_change_does_not_show_that_it_was_read(self):
+        four = self.job.add("Freight fee is 4").number
+        quote = self.job.add("Quote at 4", draft=True).number
+        desk = self.memory.session("desk")
+        desk.open(four)
+        five = desk.add("Freight fee is 5", [four]).number
+        self.assertFalse(self.released(self.job.add("Quote at 4, tidier", [quote, five], draft=True).number))
+
+    def test_the_limits_of_an_entry_it_replaced_stay_with_the_job(self):
+        self.owner.allow("planner", ["pay"])
+        pay = self.memory.session("desk").add("Sam earns 40").number
+        self.owner.allow("desk", ["pay"])
+        limited = self.memory.session("desk", labels=["pay"]).add("Sam earns 41", [pay]).number
+        self.job.add("Sam earns 42", [limited])
+        note = self.job.add("Pallets leave dock 2 Tuesday", draft=True, uses=[]).number
+        self.assertEqual(self.owner.open(note)[0].labels, ("pay",))
+
+    def test_overlapping_calls_need_a_second_look(self):
+        """The same through a client that says nothing about what was read when."""
+        for first in ("retry", "late", "rewrite"):
+            job = lambda: self.memory.session("planner", first, in_order=False)
+            four = self.fact(f"Freight fee is 4 ({first})")
+            job().open(four)
+            quote = job().add("Quote at 4").number if first != "late" else None
+            job().open(self.fact(f"Freight fee is 5 ({first})", [four]))
+            saved = (job().add("Quote at 5", [quote]) if first == "rewrite" else job().add("Quote at 4"))
+            self.assertFalse(self.released(saved.number))
+            if first == "retry":    # given back from before the change was opened, so it shows nothing
+                saved = job().add("Quote at 5", [saved.number])
+                self.assertFalse(self.released(saved.number))
+            again = job().add("Quote at 5", [saved.number]).number
+            self.assertTrue(self.released(again))
+            self.fact(f"Freight fee is 6 ({first})", [self.owner.why_held(saved.number)[0][1].number])
+            self.assertFalse(self.released(again))
 
 if __name__ == "__main__":
     unittest.main()

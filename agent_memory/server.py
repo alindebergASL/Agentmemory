@@ -24,21 +24,15 @@ def build(memory, who, job=None, labels=()):
     usual = job or (_job(code) if code else secrets.token_hex(8))
     # Claude can send several calls at once, or have helpers in one conversation, so nothing
     # says which answers a save was written after.
-    sessions, start = {}, lambda name: memory.session(who, name, labels, in_order=False)
-    sessions[usual] = start(usual)          # fail now, not at the first call
+    start = lambda name: memory.session(who, name, labels, in_order=False)
+    start(usual)                            # fail now, not at the first call
 
     async def list_tools(ctx, params):
         return types.ListToolsResult(tools=[_described(tool) for tool in TOOLS])
 
     async def call_tool(ctx, params):
         chat = (ctx.meta or {}).get("com.anthropic/session")
-        name = _job(chat) if chat and not job else usual
-
-        def session():
-            if name not in sessions:
-                sessions.setdefault(name, start(name))
-            return sessions[name]
-
+        session = lambda: start(_job(chat) if chat and not job else usual)
         # In a thread, so that waiting for another program does not stop the server.
         text = await anyio.to_thread.run_sync(run, session, params.name, params.arguments or {})
         return types.CallToolResult(content=[types.TextContent(type="text", text=text)],

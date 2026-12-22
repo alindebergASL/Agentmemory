@@ -182,7 +182,7 @@ class Programs(unittest.TestCase):
                 await call("open", number=five)
                 quote = await call("add", text="Quote at 5", replaces=[self.number(late)])
                 self.assertNotIn("on hold", quote)
-                self.assertIn("This is on hold", await call("add", text="Quote at 4"))
+                self.assertIn("replaced by", await call("add", text="Quote at 4"))
 
         asyncio.run(talk())
 
