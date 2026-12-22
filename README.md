@@ -64,8 +64,8 @@ run(session, "find", {"words": "shipments"})   # the text to hand back to the mo
 | --- | --- |
 | Access | An entry is visible only to assistants with all of its labels. Hidden and missing entries get the same answer, and numbers are random, so gaps say nothing. |
 | Limits travel | Whatever a job writes inherits the labels of everything it opened or found, and of what it replaces. Neighbours, suggestions and held work are listed without their words when showing them would add a limit. The owner can `widen` one entry. |
-| Holds | When a source is replaced or withdrawn, everything resting on it is on hold, however far down. A hold clears when someone opens the change and then writes a version that replaces the held one. Replacing a held entry, or opening it and copying it, does not clear it unless the change was opened too. A job counts as having seen the changes it saved itself. |
-| Drafts | A program can mark an entry as a draft with `session.add(text, draft=True)`. A newer draft in its place is not a new fact, so it puts nothing else on hold. A changed fact under it still does, and so does anything but a draft that replaces it. |
+| Holds | When a source is replaced or withdrawn, everything resting on it is on hold, however far down. A hold clears when someone opens the change and then writes a version that replaces the held one. Replacing a held entry, or opening it and copying it, does not clear it unless the change was opened too. A job knows the changes it saved itself, so what it writes next rests on them. Saving the same words again does not count as looking: open the change first. |
+| Drafts | A program can mark an entry as a draft with `session.add(text, draft=True)`. It also rests on every fact its job saved. A newer draft in its place is not a new fact, so it puts nothing else on hold, unless it has a limit the older one did not. A changed fact under it still does, and so does anything but a draft that replaces it. |
 | The owner's word | No assistant can write as the owner, or replace or withdraw an owner entry. |
 | History | The database refuses edits and deletes. An entry's links never change either: saving the same text again with something new to say makes a new entry that replaces the first. `open` shows the owner what an entry said, who wrote it and what replaced it. |
 | Erasing | `erase` first lists everything that rests on the entry or repeats its words, and does nothing until each is put under `--also` or `--keep`. The words then leave the database file. A job that opened or wrote the entry can save nothing more. |
@@ -101,6 +101,11 @@ use the same `Memory` are refused.
   copied from the card of a held entry, unless the new entry is saved as replacing it.
 - The links cannot tell which opened entry a note really used. In a long conversation, an unrelated
   note saved after opening a fact goes on hold when that fact changes.
+- Memory knows when an entry was saved, not when it was written. If a job writes something, corrects a
+  fact, and only then saves the first text, that text counts as written after the correction. This can
+  happen when several assistants share one conversation, or an app sends calls out of order.
+- Without the draft mark, an entry rests on the changes its job made but not on other facts it saved
+  without opening them.
 - A mistake put right in one draft, with no fact saved about it, does not put work that copied it on hold.
 - The four commands do not mark drafts, so with Claude connected as above every entry counts as a fact.
 - A new entry that matters to finished work but replaces nothing does not put that work on hold.

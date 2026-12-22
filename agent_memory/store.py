@@ -320,9 +320,27 @@ class Memory:
         return set().union(*(self._memo["ends", c] for c in first))
 
     def _redone(self, i):
-        """Whether this is a draft that only newer drafts have taken the place of."""
-        return all(self._ids("select 1 from draft where entry = ?", n)
-                   for n in self._reach([i], "replaces", up=False))
+        """Whether this is a draft that only newer drafts, no more limited, took the place of."""
+        if ("redone", i) not in self._memo:
+            # A replacement that was taken back no longer counts, unless another came after it.
+            stand = [n for n in self._reach([i], "replaces", up=False) if n == i
+                     or not self._links(n, "withdraws", up=False) or self._replaced_by(n)]
+            self._memo["redone", i] = all(self._is_draft(n) and self._labels(n) <= self._labels(i)
+                                          for n in stand)
+        return self._memo["redone", i]
+
+    def _is_draft(self, i):
+        return bool(self._ids("select 1 from draft where entry = ?", i))
+
+    def _drafts_before(self, ids):
+        """These, and the drafts they were done again from: work resting on those may stand still."""
+        seen, todo = set(ids), [i for i in ids if self._is_draft(i)]
+        while todo:
+            for i in self._links(todo.pop(), "replaces", up=True):
+                if i not in seen and self._is_draft(i):
+                    seen.add(i)
+                    todo.append(i)
+        return seen
 
     def _unseen_changes(self, i):
         """Changes to anything this entry rests on that its writer had not seen.
@@ -443,9 +461,10 @@ class Session:
             return m._entry(self.who, i), self._mention(sorted(near))
 
     def add(self, text, replaces=(), dated=None, draft=False):
-        """Save an entry. It rests on everything this job opened and on what it replaces,
-        and keeps the limits of both. For the program running the assistant: `draft` marks
-        work to hand over. Doing it again does not put other work on hold, as a new fact would."""
+        """Save an entry. It rests on everything this job opened, on what it replaces and on
+        the job's own changes, and keeps their limits. For the program running the assistant:
+        `draft` marks work to hand over. It also rests on every fact the job saved. Doing it
+        again does not put other work on hold, as a new fact would."""
         return self._add(text, replaces, dated, None, draft)
 
     def _add(self, text, replaces, dated, labels, draft=False):
@@ -468,8 +487,8 @@ class Session:
             if labels is None:
                 labels = self._writable(self._limits().union(*map(m._labels, olds)))
             sources = {*self._opened(), *olds} if self.who != OWNER else set()
-            if copy is not None:
-                own = self._own_changes(copy)
+            if not self._said(text):    # words said before may be an old save sent again
+                own = self._own(draft)
                 sources, labels = sources | own, self._writable(labels.union(*map(m._labels, own)))
             new = copy is None or not self._covers(copy, sources, olds, labels, draft)
             i = self._put(text, dated) if new else copy
@@ -489,15 +508,8 @@ class Session:
                 if draft:
                     m.db.execute("insert into draft values(?)", (i,))
                 m._memo.clear()
-                # A job knows the changes it saved itself, without opening them.
-                while own := self._own_changes(i):
-                    limits = self._writable(set().union(*map(m._labels, own)))
-                    m.db.executemany("insert or ignore into limits(entry, label) values(?, ?)",
-                                     [(i, label) for label in limits])
-                    m.db.executemany("insert into link values(?, ?, 'rests_on')",
-                                     [(i, c) for c in own])
-                    m._memo.clear()
-            held = self._now_held(m._reach(olds, "rests_on", up=False) - {i, *olds})
+            held = self._now_held(m._reach(before := m._drafts_before(olds), "rests_on", up=False)
+                                  - {i, *before})
             closest = []
             if new and not asked:
                 near = [n for n in m._search(self.who, text, 16)
@@ -506,10 +518,22 @@ class Session:
             e = m._entry(self.who, i, card=True)
             return Added(e.number, new, e.state, e.why, held, tuple(closest))
 
-    def _own_changes(self, i):
-        """Changes that put this entry on hold and that this job saved itself."""
-        return {c for c in self.memory._unseen_changes(i) if self.memory._ids(
-            "select 1 from entry where id = ? and author = ? and job = ?", c, self.who, self.job)}
+    def _own(self, draft):
+        """What this job knows without opening it: the changes it made, if they still stand.
+        A draft is taken to use the other facts the job saved too. Other entries are not, or
+        facts saved one after another would all rest on each other."""
+        return set(self.memory._ids(
+            """select id from entry e where author = ? and job = ?
+               and not exists(select 1 from link where parent = e.id and kind != 'rests_on')
+               and (exists(select 1 from link where child = e.id and kind != 'rests_on')
+                    or ? and not exists(select 1 from draft where entry = e.id))""",
+            self.who, self.job, draft))
+
+    def _said(self, text):
+        """Whether this job saved these exact words before, whatever became of them."""
+        return self.who == OWNER or bool(self.memory._ids(
+            "select 1 from entry where author = ? and job = ? and body = ? limit 1",
+            self.who, self.job, text))
 
     def _opened(self):
         return self.memory._ids("select entry from opened where who = ? and job = ?",
@@ -531,8 +555,7 @@ class Session:
         """Whether an entry already has all of these, as when a save is simply repeated."""
         links = self.memory._links
         had = self.memory._ids("select label from limits where entry = ?", i)  # widened or not
-        was_draft = bool(self.memory._ids("select 1 from draft where entry = ?", i))
-        return (was_draft == draft and sources <= {i, *links(i, "rests_on", up=True)}
+        return (self.memory._is_draft(i) == draft and sources <= {i, *links(i, "rests_on", up=True)}
                 and set(olds) <= {i, *links(i, "replaces", up=True)} and labels <= set(had))
 
     def _writable(self, labels):

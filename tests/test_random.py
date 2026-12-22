@@ -32,10 +32,18 @@ class Plain:
         return found
 
     def redone(self, n):
-        return n in self.drafts and all(self.redone(r) for r in self.replaced[n])
+        later, todo = set(), [n]
+        while todo:
+            later.update(new := self.replaced[todo.pop()])
+            todo += new
+        return n in self.drafts and all(r in self.drafts and self.labels[r] <= self.labels[n]
+                                        for r in later if r not in self.notice or self.ends(r))
 
-    def own(self, n, job):
-        return {c for c in self.changes(n) if self.job[c] is job}
+    def own(self, job, draft):
+        """What the job did that still stands: its changes and, for a draft, its facts."""
+        changes = {*self.notice.values(), *(n for new in self.replaced.values() for n in new)}
+        return {n for n in self.order if self.job[n] is job and not self.replaced[n]
+                and n not in self.notice and (n in changes or draft and n not in self.drafts)}
 
     def changes(self, n):
         found = set()
@@ -68,8 +76,9 @@ class RandomHistories(unittest.TestCase):
         owner = m.owner()
         for who, labels in ACCESS.items():
             owner.allow(who, labels)
-        jobs = {}
+        jobs, states = {}, {}
         for step in range(35):
+            held = None
             who = rnd.choice("aabbc")
             if (who not in jobs) or rnd.random() < .3:
                 jobs[who] = (m.session(who), set(), set(), [])
@@ -120,8 +129,9 @@ class RandomHistories(unittest.TestCase):
                 same = [w for t, w in written if t == text][-1:]
                 copy = {w for w in same if plain.sees(who, w)
                         and plain.state(w) in ("current", "on hold")}
-                sources = sources.union(*(plain.own(c, s) for c in copy))
-                labels = labels.union(*(plain.labels[o] for c in copy for o in plain.own(c, s)))
+                if not same:
+                    sources |= (own := plain.own(s, draft))
+                    labels = labels.union(*(plain.labels[o] for o in own))
                 keep = any((c in plain.drafts) == draft and sources <= plain.sources[c] | {c} and labels <= plain.labels[c]
                            and all(old == c or c in plain.replaced[old] for old in olds) for c in copy)
                 self.assertEqual(added.new, not keep)
@@ -134,12 +144,26 @@ class RandomHistories(unittest.TestCase):
                         plain.replaced[old].append(n)
                     if draft:
                         plain.drafts.add(n)
-                    while own := plain.own(n, s):
-                        plain.sources[n] |= own
-                        plain.labels[n] = plain.labels[n].union(*(plain.labels[c] for c in own))
                 self.assertEqual(added.state, plain.state(n))
                 self.unasked((*added.closest, *added.held.entries), plain, carried)
-            self.compare(m, owner, plain, seen_states)
+                by, held = s, added.held
+            before, states = states, self.compare(m, owner, plain, seen_states)
+            if held:        # whoever made a change is told of all the work it put on hold
+                now = {n for n in before if (before[n], states[n]) == ("current", "on hold")
+                       and (by is not s or plain.sees(who, n))}
+                self.assertLessEqual(len(now), held.total)
+                if held.total == len(held.entries):
+                    self.assertLessEqual(now, {e.number for e in held.entries})
+        for n in rnd.sample(plain.order, 5):    # a change taken back leaves no trace
+            if states[n] in ("current", "on hold"):
+                change = owner.add("word fact undone", [n])
+                now = {k for k in states if k != n and states[k] == "current"
+                       and owner.open(k)[0].state == "on hold"}
+                self.assertLessEqual(len(now), change.held.total)
+                if change.held.total == len(change.held.entries):
+                    self.assertLessEqual(now, {e.number for e in change.held.entries})
+                owner.withdraw(change.number)
+                self.assertEqual({k: owner.open(k)[0].state for k in states}, states)
         for who in ACCESS:
             s = m.session(who)
             for n in plain.order:
@@ -160,11 +184,14 @@ class RandomHistories(unittest.TestCase):
             self.assertEqual(e.text.startswith("(limited"), not plain.labels[e.number] <= carried)
 
     def compare(self, m, owner, plain, seen_states):
+        states = {}
         with m._tx():
             for i, n in m.db.execute("select id, number from entry").fetchall():
                 state = m._state("owner", i)[0]
                 self.assertEqual((state, m._labels(i)), (plain.state(n), plain.labels[n]))
                 seen_states[state] = seen_states.get(state, 0) + 1
+                states[n] = state
+        return states
 
 
 if __name__ == "__main__":
