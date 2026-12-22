@@ -122,6 +122,12 @@ def _name(value):
     return value
 
 
+def _plain(text):
+    if not isinstance(text, str):
+        raise ValueError("The text has to be plain text.")
+    return text
+
+
 def _search_words(text):
     words = list(dict.fromkeys(_words(text)))
     return ([w for w in words if w not in STOP] or words)[:32]
@@ -393,7 +399,7 @@ class Session:
         return self._add(text, replaces, dated, None)
 
     def _add(self, text, replaces, dated, labels):
-        m = self.memory
+        m, text = self.memory, _plain(text)
         with m._tx():
             olds = [m._find_id(self.who, n) for n in dict.fromkeys(replaces)]
             for i in olds:
@@ -455,7 +461,7 @@ class Session:
 
     def _put(self, text, dated):
         m = self.memory
-        if not isinstance(text, str) or not text.strip() or "\0" in text:
+        if not text.strip() or "\0" in text:
             raise ValueError("There is no text to save.")
         if len(text) > MAX_TEXT:
             raise ValueError(f"Too long: {len(text)} characters, and the limit is {MAX_TEXT}. Split it.")
@@ -471,7 +477,7 @@ class Session:
 
     def withdraw(self, number, reason=""):
         """Take back an entry. Returns what is now Held."""
-        m = self.memory
+        m, reason = self.memory, _plain(reason)
         with m._tx():
             i = m._find_id(self.who, number)
             e = m._entry(self.who, i)

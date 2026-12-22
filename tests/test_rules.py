@@ -441,12 +441,17 @@ class Tools(Case):
         for name, arguments in (("open", {"number": "x"}), ("open", {}), ("open", {"number": 10**30}),
                                 ("nope", {}), ("add", {"text": " "}), ("add", {"text": "a\0b"}),
                                 ("add", {"text": "\ud800"}), ("add", {"text": "x" * 50_001}),
-                                ("add", {"text": "x", "replaces": [None]}), ("add", {"text": 5})):
+                                ("add", {"text": "x", "replaces": [None]}), ("add", {"text": 5}),
+                                ("add", {"text": ["x"]}), ("add", {"text": {"a": 1}})):
             with self.subTest(name=name, arguments=str(arguments)[:40]):
                 self.assertTrue(run(s, name, arguments).startswith("Not done."))
         for words in ('"', "* OR (", "", "the", "né", "a" * 5000):
             self.assertTrue(run(s, "find", {"words": words}).startswith("Nothing found"))
         self.assertEqual(self.m.db.execute("select count(*) from entry").fetchone()[0], 0)
+        mine = s.add("My own note").number
+        for reason in (5, ["x"]):
+            self.assertTrue(run(s, "withdraw", {"number": mine, "reason": reason}).startswith("Not done."))
+        self.assertEqual(s.open(mine)[0].state, "current")
 
     def test_a_busy_memory_gets_an_answer_not_a_crash(self):
         with tempfile.TemporaryDirectory() as d:
