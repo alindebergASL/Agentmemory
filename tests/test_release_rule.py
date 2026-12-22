@@ -6,9 +6,6 @@ or saved counts.
 
 Written from the page, not from the code. When one fails, decide which of the two is wrong before
 changing either. Each test is a short story that ends in `goes_out` or `waits`.
-
-`not_yet` marks the places where the code is known to break the page. Fixing one makes its test
-report an unexpected success, and the mark can go.
 """
 
 import tempfile
@@ -17,9 +14,6 @@ import unittest
 from pathlib import Path
 
 from agent_memory import Memory, NotAllowed, NotFound
-
-
-not_yet = unittest.expectedFailure
 
 
 class Story(unittest.TestCase):
@@ -206,7 +200,6 @@ class Point1Lists(Story):
         self.writer.open(self.owner.add("Sam earns 40", labels=["pay"]).number)
         self.waits(self.listed("Second dispatch note", [self.dock]), ["helper"])
 
-    @not_yet
     def test_a_listed_note_was_saved_after_another_note_that_changes(self):
         room = self.writer.add("The blue room is booked").number
         sign = self.writer.add("The sign points to the blue room").number

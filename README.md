@@ -74,8 +74,8 @@ run(session, "find", {"words": "shipments"})   # the text to hand back to the mo
 
 Cards from `find` never show a whole entry, because only opening one records that work rests on it.
 
-What the owner is promised about drafts is on [one page](RELEASE_RULE.md). One known gap is marked in
-`tests/test_release_rule.py`.
+What the owner is promised about drafts is on [one page](RELEASE_RULE.md). It is
+checked by `tests/test_release_rule.py`.
 
 Programs that act on an entry should do it inside `session.release(number, to=[...])`. That checks
 again that it is current and that the readers may see it, and nothing can change until it finishes.
