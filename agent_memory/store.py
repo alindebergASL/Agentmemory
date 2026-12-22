@@ -29,6 +29,7 @@ create table if not exists link(       -- the child is always the newer entry
   primary key(child, parent, kind), check(child > parent)) without rowid;
 create index if not exists link_parent on link(parent, kind);
 create index if not exists entry_job on entry(author, job);
+create table if not exists draft(entry integer primary key);  -- work to hand over, not a fact
 create table if not exists access(who text primary key, labels text not null);
 create table if not exists opened(who text, job text, entry integer,
   primary key(who, job, entry)) without rowid;
@@ -48,9 +49,13 @@ create trigger if not exists link_fixed before update on link
   begin select raise(abort, 'links are never edited'); end;
 create trigger if not exists link_kept before delete on link
   begin select raise(abort, 'links are never deleted'); end;
+create trigger if not exists draft_fixed before update on draft
+  begin select raise(abort, 'drafts are never edited'); end;
+create trigger if not exists draft_kept before delete on draft
+  begin select raise(abort, 'drafts are never deleted'); end;
 """
 
-TABLES = {"entry", "limits", "link", "access", "opened", "carried", "words"}
+TABLES = {"entry", "limits", "link", "access", "opened", "carried", "words"}   # in every version
 OWNER = "owner"
 MAX_TEXT = 50_000
 MAX_HELD = 10
@@ -314,11 +319,17 @@ class Memory:
                 self._memo["ends", c] = ends
         return set().union(*(self._memo["ends", c] for c in first))
 
+    def _redone(self, i):
+        """Whether this is a draft that only newer drafts have taken the place of."""
+        return all(self._ids("select 1 from draft where entry = ?", n)
+                   for n in self._reach([i], "replaces", up=False))
+
     def _unseen_changes(self, i):
-        """Changes to anything this entry rests on that its writer did not open.
+        """Changes to anything this entry rests on that its writer had not seen.
 
         Returns {the change: the source it changed}. Opening the change and writing
         again is what clears a hold, so a hold cannot be passed on by copying.
+        A draft done again is not a change: what the draft itself rested on still counts.
         """
         for n in sorted(self._reach([i], "rests_on", up=True, done="changes")):  # sources first
             if ("changes", n) in self._memo:
@@ -326,8 +337,9 @@ class Memory:
             sources, found = self._links(n, "rests_on", up=True), {}
             for s in sources:
                 rewritten = n in self._links(s, "replaces", up=False)
-                changes = {*self._links(s, "withdraws", up=False),
-                           *self._replaced_by(s, apart_from=n)}
+                changes = set(self._links(s, "withdraws", up=False))
+                if (ends := self._replaced_by(s, apart_from=n)) and not self._redone(s):
+                    changes |= ends
                 found.update(dict.fromkeys(changes, s))
                 # A rewrite still rests on whatever the version before it rested on.
                 if rewritten or not changes:
@@ -432,12 +444,13 @@ class Session:
                         order by e.id {order} limit 2""", {"i": i, **m._reader(self.who)})]
             return m._entry(self.who, i), self._mention(sorted(near))
 
-    def add(self, text, replaces=(), dated=None):
+    def add(self, text, replaces=(), dated=None, draft=False):
         """Save an entry. It rests on everything this job opened and on what it replaces,
-        and keeps the limits of both."""
-        return self._add(text, replaces, dated, None)
+        and keeps the limits of both. For the program running the assistant: `draft` marks
+        work to hand over. Doing it again does not put other work on hold, as a new fact would."""
+        return self._add(text, replaces, dated, None, draft)
 
-    def _add(self, text, replaces, dated, labels):
+    def _add(self, text, replaces, dated, labels, draft=False):
         m, text = self.memory, _plain(text)
         with m._tx():
             olds = [m._find_id(self.who, n) for n in dict.fromkeys(replaces)]
@@ -457,6 +470,8 @@ class Session:
             if labels is None:
                 labels = self._writable(self._limits().union(*map(m._labels, olds)))
             sources = {*self._opened(), *olds} if self.who != OWNER else set()
+            if copy is not None:
+                sources |= self._own_changes(copy)
             new = copy is None or not self._covers(copy, sources, olds, labels)
             i = self._put(text, dated) if new else copy
             asked = bool(olds)
@@ -472,7 +487,17 @@ class Session:
                                  [(i, s) for s in sources])
                 m.db.executemany("insert into link values(?, ?, 'replaces')",
                                  [(i, old) for old in olds])
+                if draft:
+                    m.db.execute("insert into draft values(?)", (i,))
                 m._memo.clear()
+                # A job knows the changes it saved itself, without opening them.
+                while own := self._own_changes(i):
+                    limits = self._writable(set().union(*map(m._labels, own)))
+                    m.db.executemany("insert or ignore into limits(entry, label) values(?, ?)",
+                                     [(i, label) for label in limits])
+                    m.db.executemany("insert into link values(?, ?, 'rests_on')",
+                                     [(i, c) for c in own])
+                    m._memo.clear()
             held = self._now_held(m._reach(olds, "rests_on", up=False) - {i, *olds})
             closest = []
             if new and not asked:
@@ -481,6 +506,11 @@ class Session:
                 closest = self._mention(near[:5])
             e = m._entry(self.who, i, card=True)
             return Added(e.number, new, e.state, e.why, held, tuple(closest))
+
+    def _own_changes(self, i):
+        """Changes that put this entry on hold and that this job saved itself."""
+        return {c for c in self.memory._unseen_changes(i) if self.memory._ids(
+            "select 1 from entry where id = ? and author = ? and job = ?", c, self.who, self.job)}
 
     def _opened(self):
         return self.memory._ids("select entry from opened where who = ? and job = ?",

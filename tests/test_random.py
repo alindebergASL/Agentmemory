@@ -14,11 +14,12 @@ class Plain:
     def __init__(self):
         self.order, self.author, self.labels = [], {}, {}
         self.sources, self.replaced, self.notice = {}, {}, {}
+        self.job, self.drafts = {}, set()
 
-    def put(self, n, who, labels, sources=()):
+    def put(self, n, who, labels, sources=(), job=None):
         self.order.append(n)
         self.author[n], self.labels[n], self.sources[n] = who, set(labels), set(sources)
-        self.replaced[n] = []
+        self.replaced[n], self.job[n] = [], job
 
     def sees(self, who, n):
         return self.labels[n] <= ACCESS[who] and n not in self.notice
@@ -30,10 +31,16 @@ class Plain:
                 found |= self.ends(r) or (set() if r in self.notice else {r})
         return found
 
+    def redone(self, n):
+        return n in self.drafts and all(self.redone(r) for r in self.replaced[n])
+
+    def own(self, n, job):
+        return {c for c in self.changes(n) if self.job[c] is job}
+
     def changes(self, n):
         found = set()
         for s in self.sources[n]:
-            here = self.ends(s, skip=n) | ({self.notice[s]} if s in self.notice else set())
+            here = (set() if self.redone(s) else self.ends(s, skip=n)) | ({self.notice[s]} if s in self.notice else set())
             found |= here
             if not here or n in self.replaced[s]:
                 found |= self.changes(s)
@@ -91,7 +98,8 @@ class RandomHistories(unittest.TestCase):
                     self.assertTrue(by is s and plain.author[n] != who or n in plain.notice.values())
                     continue
                 notice = m.db.execute("select number from entry order by id desc").fetchone()[0]
-                plain.put(notice, "?", plain.labels[n] | (carried if by is s else set()))
+                plain.put(notice, "?", plain.labels[n] | (carried if by is s else set()),
+                          job=s if by is s else None)
                 plain.notice[n] = notice
                 if by is s:
                     self.unasked(held.entries, plain, carried)
@@ -99,8 +107,9 @@ class RandomHistories(unittest.TestCase):
                 again = action == "again" and written
                 olds = [pick()] if action == "replace" or again and rnd.random() < .5 else []
                 text = rnd.choice(written)[0] if again else f"word note {step}"
+                draft = rnd.random() < .5
                 try:
-                    added = s.add(text, olds)
+                    added = s.add(text, olds, draft=draft)
                 except NotAllowed:
                     n = olds[0]
                     self.assertTrue(plain.author[n] == "owner" or plain.ends(n)
@@ -111,16 +120,22 @@ class RandomHistories(unittest.TestCase):
                 same = [w for t, w in written if t == text][-1:]
                 copy = {w for w in same if plain.sees(who, w)
                         and plain.state(w) in ("current", "on hold")}
+                sources = sources.union(*(plain.own(c, s) for c in copy))
                 keep = any(sources <= plain.sources[c] | {c} and labels <= plain.labels[c]
                            and all(old == c or c in plain.replaced[old] for old in olds) for c in copy)
                 self.assertEqual(added.new, not keep)
                 if keep:
                     self.assertEqual({n}, copy)
                 else:
-                    plain.put(n, who, labels.union(*(plain.labels[c] for c in copy)), sources | copy)
+                    plain.put(n, who, labels.union(*(plain.labels[c] for c in copy)), sources | copy, s)
                     written.append((text, n))
                     for old in {*olds, *copy}:
                         plain.replaced[old].append(n)
+                    if draft:
+                        plain.drafts.add(n)
+                    while own := plain.own(n, s):
+                        plain.sources[n] |= own
+                        plain.labels[n] = plain.labels[n].union(*(plain.labels[c] for c in own))
                 self.assertEqual(added.state, plain.state(n))
                 self.unasked((*added.closest, *added.held.entries), plain, carried)
             self.compare(m, owner, plain, seen_states)

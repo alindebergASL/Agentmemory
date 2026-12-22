@@ -188,6 +188,91 @@ class Change(Case):
         self.assertIn("on hold", reply)
         self.assertIn(f"see #{b}", reply)
 
+    def test_a_job_knows_the_changes_it_saved_itself(self):
+        a = self.mail("Fee is 4")
+        s = self.m.session("agent")
+        s.open(a)
+        before = s.add("Quote uses 4").number
+        b = s.add("Fee is 5", [a]).number
+        after = s.add("Email quoting 5").number
+        self.assertEqual([self.state(before), self.state(after)], ["on hold", "current"])
+        self.mail("Fee is 6", replaces=[b])
+        self.assertEqual(self.state(after), "on hold")
+
+    def test_taking_back_its_own_change_holds_what_the_job_wrote_after_it(self):
+        a = self.mail("Fee is 4")
+        s = self.m.session("agent")
+        s.open(a)
+        b = s.add("Fee is 5", [a]).number
+        after = s.add("Email quoting 5").number
+        s.withdraw(b)
+        self.assertEqual((self.state(a), self.state(after)), ("current", "on hold"))
+
+    def test_saying_the_same_again_after_its_own_change_counts_as_a_check(self):
+        a = self.mail("Fee is 4, office is blue")
+        s = self.m.session("agent")
+        s.open(a)
+        s.add("Quote uses 4")
+        s.add("Fee is 4, office is green", [a])
+        again = s.add("Quote uses 4")
+        self.assertEqual((again.new, again.state), (True, "current"))
+
+    def test_an_own_change_passes_on_its_limits(self):
+        a = self.mail("Fee is 4", "supplier")
+        s, reader = self.m.session("agent"), self.m.session("agent")
+        n = s.open(a)[0].number
+        s.add("Fee is 5", [n])
+        self.assertEqual(self.owner.open(s.add("Email quoting 5").number)[0].labels, ("supplier",))
+        self.assertTrue(reader.find("quoting"))
+        with self.assertRaises(NotFound):
+            self.m.session("scheduler").open(s.add("Letter quoting 5").number)
+
+    def drafts(self):
+        """Two drafts that rest on one fact, the second written after opening the first."""
+        fee, s = self.mail("Fee is 4"), self.m.session("agent")
+        s.open(fee)
+        quote = s.add("Quote uses 4", draft=True).number
+        s = self.m.session("agent")
+        s.open(quote)
+        s.open(fee)
+        return fee, quote, s.add("Email: the fee is 4", draft=True).number
+
+    def test_drafts_done_again_do_not_hold_each_other(self):
+        fee, quote, email = self.drafts()
+        s = self.m.session("agent")
+        s.open(fee)
+        s.add("Fee is 5", [fee])
+        self.assertEqual([self.state(quote), self.state(email)], ["on hold", "on hold"])
+        s.open(quote)
+        s.open(email)
+        quote2 = s.add("Quote uses 5", [quote], draft=True).number
+        email2 = s.add("Email: the fee is 5", [email], draft=True).number
+        note = s.add("Told the customer about the new fee").number
+        self.assertEqual([self.state(n) for n in (quote2, email2, note)], ["current"] * 3)
+        later = self.m.session("agent")
+        later.open(quote2)
+        later.add("Quote uses 5. Thanks!", [quote2], draft=True)
+        self.assertEqual(self.state(email2), "current")
+
+    def test_a_draft_done_again_does_not_hide_a_changed_fact(self):
+        fee, quote, email = self.drafts()
+        fee2 = self.mail("Fee is 5", replaces=[fee])
+        s = self.m.session("agent")
+        s.open(fee2)
+        s.add("Quote uses 5", [quote], draft=True)
+        self.assertEqual(self.state(email), "on hold")
+        copied = self.write("Letter: the fee is 4", quote)
+        self.assertEqual(self.state(copied), "on hold")
+        self.assertIn(f"#{fee2}", self.why(copied))
+
+    def test_redoing_a_draft_holds_other_work_when_a_fact_or_the_owner_replaces_it(self):
+        _, quote, email = self.drafts()
+        self.owner.add("The quote is cancelled", [quote])
+        self.assertEqual(self.state(email), "on hold")
+        _, quote, email = self.drafts()
+        self.write("The quote is cancelled", quote, replaces=[quote])
+        self.assertEqual(self.state(email), "on hold")
+
     def test_long_lists_of_held_work_are_cut_short(self):
         a = self.mail("Fee is 4")
         for i in range(25):

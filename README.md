@@ -64,7 +64,8 @@ run(session, "find", {"words": "shipments"})   # the text to hand back to the mo
 | --- | --- |
 | Access | An entry is visible only to assistants with all of its labels. Hidden and missing entries get the same answer, and numbers are random, so gaps say nothing. |
 | Limits travel | Whatever a job writes inherits the labels of everything it opened or found, and of what it replaces. Neighbours, suggestions and held work are listed without their words when showing them would add a limit. The owner can `widen` one entry. |
-| Holds | When a source is replaced or withdrawn, everything resting on it is on hold, however far down. A hold clears when someone opens the change and then writes a version that replaces the held one. Replacing a held entry, or opening it and copying it, does not clear it unless the change was opened too. |
+| Holds | When a source is replaced or withdrawn, everything resting on it is on hold, however far down. A hold clears when someone opens the change and then writes a version that replaces the held one. Replacing a held entry, or opening it and copying it, does not clear it unless the change was opened too. A job counts as having seen the changes it saved itself. |
+| Drafts | A program can mark an entry as a draft with `session.add(text, draft=True)`. A newer draft in its place is not a new fact, so it puts nothing else on hold. A changed fact under it still does, and so does anything but a draft that replaces it. |
 | The owner's word | No assistant can write as the owner, or replace or withdraw an owner entry. |
 | History | The database refuses edits and deletes. An entry's links never change either: saving the same text again with something new to say makes a new entry that replaces the first. `open` shows the owner what an entry said, who wrote it and what replaced it. |
 | Erasing | `erase` first lists everything that rests on the entry or repeats its words, and does nothing until each is put under `--also` or `--keep`. The words then leave the database file. A job that opened or wrote the entry can save nothing more. |
@@ -100,10 +101,12 @@ use the same `Memory` are refused.
   copied from the card of a held entry, unless the new entry is saved as replacing it.
 - The links cannot tell which opened entry a note really used. In a long conversation, an unrelated
   note saved after opening a fact goes on hold when that fact changes.
+- A mistake put right in one draft, with no fact saved about it, does not put work that copied it on hold.
+- The four commands do not mark drafts, so with Claude connected as above every entry counts as a fact.
 - A new entry that matters to finished work but replaces nothing does not put that work on hold.
 - A replacement hidden from a reader still shows that something changed, without saying what.
 - Holds depend on someone recording that a fact was replaced. `add` answers with the five closest
-  entries to prompt for it. No model has been tried on this yet.
+  entries to prompt for it. Only one small trial with a model has been made, on made-up jobs.
 - To copy a memory, stop the servers first. While it is in use, the newest entries may still be in
   the `-wal` file beside it.
 - Search matches words, not meanings. In writing without spaces between words, such as Japanese, a
