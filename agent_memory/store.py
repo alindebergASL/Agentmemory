@@ -137,6 +137,9 @@ class Memory:
     """One log in one SQLite file. Several processes may use the same file."""
 
     def __init__(self, path, create=False):
+        if sqlite3.sqlite_version_info < (3, 42):     # older ones cannot wipe erased words
+            raise sqlite3.NotSupportedError("Agent Memory needs SQLite 3.42 or later, and this"
+                                            f" Python has {sqlite3.sqlite_version}.")
         path = str(path)
         existed = os.path.exists(path)
         if path != ":memory:" and not existed:

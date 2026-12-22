@@ -4,12 +4,14 @@ import importlib.util
 import json
 import os
 import re
+import sqlite3
 import subprocess
 import sys
 import tempfile
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from unittest import mock
 
 from agent_memory import Memory
 
@@ -49,6 +51,12 @@ class Programs(unittest.TestCase):
         self.assertIn("Erased", self.owner("erase", a, "--keep", b))
         self.owner("withdraw", b, "wrong")
         self.owner("open", 12, ok=False)
+
+    def test_an_old_sqlite_is_refused_before_a_file_is_made(self):
+        with mock.patch("sqlite3.sqlite_version_info", (3, 41, 2)):
+            with self.assertRaisesRegex(sqlite3.NotSupportedError, "3.42"):
+                Memory(self.file, create=True)
+        self.assertFalse(Path(self.file).exists())
 
     def test_many_programs_writing_at_once_lose_nothing(self):
         self.owner("init")

@@ -15,7 +15,7 @@ Install it once with [uv](https://docs.astral.sh/uv/getting-started/installation
 brings a suitable Python:
 
 ```sh
-uv tool install "agent-memory[mcp] @ git+https://github.com/alindebergASL/Agentmemory"
+uv tool install --managed-python "agent-memory[mcp] @ git+https://github.com/alindebergASL/Agentmemory"
 agent-memory memory.db connect
 ```
 
@@ -33,8 +33,8 @@ sends. If an app does not pass them on, paste them into your instructions for Cl
 
 ## Use it with other assistants
 
-Python 3.11 or later. The library and the owner's commands need nothing else; serving assistants
-over MCP needs the `mcp` extra. From a copy of this repository:
+Python 3.11 or later, with SQLite 3.42 or later behind it. The library and the owner's commands need
+nothing else; serving assistants over MCP needs the `mcp` extra. From a copy of this repository:
 
 ```sh
 pip install '.[mcp]'

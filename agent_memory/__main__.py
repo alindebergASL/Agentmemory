@@ -3,6 +3,7 @@ import argparse
 import json
 import os
 import shlex
+import sqlite3
 import subprocess
 import sys
 
@@ -132,7 +133,7 @@ def main():
         sys.exit("Serving assistants needs the mcp extra: pip install 'agent-memory[mcp]'")
     except FileNotFoundError:
         sys.exit(f"There is no memory at {args.file}. Start one with init.")
-    except (NotFound, NotAllowed, ValueError) as error:
+    except (NotFound, NotAllowed, ValueError, sqlite3.NotSupportedError) as error:
         sys.exit(str(error))
 
 
