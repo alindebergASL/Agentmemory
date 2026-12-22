@@ -7,7 +7,8 @@ Written from the page, not from the code. When one fails, decide which of the tw
 changing either. Each test is a short story that ends in `goes_out` or `waits`.
 
 `not_yet` marks the places where the code is known to break the page. Fixing one makes its test
-report an unexpected success, and the mark can go.
+report an unexpected success, and the mark can go. `no_lists_yet` marks stories to write out once a
+draft can come with its list.
 """
 
 import tempfile
@@ -19,6 +20,7 @@ from agent_memory import Memory, NotAllowed, NotFound
 
 
 not_yet = unittest.expectedFailure
+no_lists_yet = unittest.skip("a draft cannot list the facts it uses yet")
 
 
 class Story(unittest.TestCase):
@@ -140,6 +142,18 @@ class Point1FactsItUses(Story):
         draft = self.draft("Agenda for Tuesday", by=other)
         self.fact("The meeting is on Thursday", [day])
         self.waits(draft)
+
+    @no_lists_yet
+    def test_a_listed_fact_changes(self):
+        """The draft waits."""
+
+    @no_lists_yet
+    def test_a_fact_that_was_read_but_not_listed_changes(self):
+        """The draft goes out, with a warning that names the change."""
+
+    @no_lists_yet
+    def test_nothing_that_was_read_has_changed(self):
+        """The draft goes out with no warning. The same when a fact its writer never read changes."""
 
 
 class Point2NewestVersion(Story):

@@ -21,12 +21,15 @@ fee. The owner changes the fee to 5.
 | The dispatch note, even from the same conversation | May go out |
 
 The owner gets one notice: which draft waits, that the fee went from 4 to 5, and what to look at again.
-It does not mention the dispatch note.
+It does not mention the dispatch note. If the note's writer had read the fee, the owner sees a short
+warning when about to send the note, and can still send it.
 
 ## The details
 
 1. **Facts it uses** include those behind any other work it is based on. The draft has to come with a
    list of them. Without one, everything opened or saved in that conversation counts as used.
+   If something its writer had read but did not list has changed since, the owner is warned as the draft
+   goes out. The warning names the change and never blocks.
 2. **Newest version.** A fact is out of date once it is replaced or withdrawn. If a correction is itself
    taken back, the earlier fact is the newest again.
 3. **Rewording a draft changes no fact.** Only its newest version may go out, but work based on the older
@@ -52,7 +55,7 @@ program running the assistant has to tell it.
 ## What it does not catch
 
 - A change nobody recorded, such as one only mentioned in chat, or saved without saying what it replaces.
-- A draft whose list leaves out a fact it used.
+- A draft whose list leaves out a fact it used. If that fact changes, there is only the warning.
 - A mistake fixed only in a draft. Work that copied it is not told.
 - A draft that gets a current fact wrong, or a second look that was careless. Reading it is still the
   owner's job.
