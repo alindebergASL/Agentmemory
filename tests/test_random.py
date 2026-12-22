@@ -139,7 +139,7 @@ class RandomHistories(unittest.TestCase):
                     read |= late[0]
                     session[3:] = reply, late = None, None
                 else:
-                    session[3:] = reply, late = s.reply(), (set(), set(opened))
+                    session[3:] = reply, late = s.reply(), (set(), opened | plain.own(job))
                     reply.__enter__()
             visible = [n for n in plain.order if plain.sees(who, n)]
             pick = lambda: rnd.choice(visible[-8:])
@@ -183,8 +183,11 @@ class RandomHistories(unittest.TestCase):
                 repeat = same and all(c in plain.replaced[old] for old in olds for c in same)
                 mine = {n for n in plain.order if plain.job[n] is job}
                 named, credit = mine & set(olds), read if in_order else mine & opened
+                known = (late[1] if reply else opened) | plain.own(job)
+                if reply:       # what this reply changed, the rest of it may not have taken in
+                    credit = credit - ((known - late[1]) & plain.changed(late[1]))
                 sources, unlisted, unread = plain.basis(
-                    (late[1] if reply else opened) | plain.own(job), opened,
+                    known, opened,
                     set().union(*(credit - plain.news(c) | plain.sources[c] for c in same)) if repeat
                     else named.union(credit, *(plain.unread[n] for n in named)),
                     set(olds), uses)

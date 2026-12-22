@@ -436,14 +436,15 @@ class Session:
         self.memory, self.who, self.job, self.labels = memory, who, job, labels
         self._in_order = in_order
         self._read = set()                  # what its writer has read
-        self._reply = self._before = None   # what this reply opened; what its job had opened before
+        self._reply = self._before = None   # what this reply opened; what its job knew before it
 
     @contextmanager
     def reply(self):
         """For the program running the assistant: carry out the calls of one reply in here. They
-        were all written before any was answered, so what one opens, the others had not read."""
+        were all written before any was answered, so what one opens, the others had not read, and
+        what one changes, the others may not have taken in, whichever is carried out first."""
         with self.memory._lock:
-            self._reply, self._before = set(), set(self._opened())
+            self._reply, self._before = set(), set(self._opened()) | self._own()
         try:
             yield
         finally:
@@ -582,6 +583,8 @@ class Session:
         else:       # the job made these changes and has looked at them since
             read = opened & set(m._ids("select id from entry where author = ? and job = ?",
                                        self.who, self.job))
+        if self._before is not None and (saved := known - self._before):
+            read = read - (saved & m._changes_to(self._before, None).keys())
         if copy is None:
             # Numbers are random, so naming one shows that this was written after it was given
             # out, and so after everything the job had opened by then.

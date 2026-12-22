@@ -106,7 +106,8 @@ use the same `Memory` are refused.
   list, a fact left off it does not hold the draft; the owner is only warned.
 - Memory knows when an entry was saved, not when it was written. Give each connection its own session. If
   a model can ask for several calls in one reply, carry them out inside `with session.reply():`, so
-  that what one of them opens does not count as read by the others.
+  that what one of them opens or changes does not count as read by the others, whichever comes first. A
+  draft saved in one reply before a new fact, without a list, is not linked to that fact.
 - With Claude connected as above, nothing shows what it had read when it wrote something. A change made
   elsewhere and opened in the conversation clears a hold only at a second look: Claude saves, is told that the
   entry is on hold, and saves again as replacing it. So a rewrite after a correction takes two saves,
