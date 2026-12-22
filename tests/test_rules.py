@@ -227,6 +227,24 @@ class Change(Case):
         with self.assertRaises(NotFound):
             self.m.session("scheduler").open(s.add("Letter quoting 5").number)
 
+    def test_an_own_change_passes_on_its_limits_when_the_same_is_said_again(self):
+        fee, secret = self.mail("Fee is 4"), self.mail("Margin is 2", "supplier")
+        s = self.m.session("agent")
+        s.open(fee)
+        s.add("Quote uses 4")
+        s.add("Fee is 4 and margin is 1", [fee, secret])
+        again = s.add("Quote uses 4").number
+        self.assertEqual(self.state(again), "current")
+        self.assertEqual(self.owner.open(again)[0].labels, ("supplier",))
+
+    def test_the_same_words_as_a_fact_take_the_place_of_a_draft(self):
+        s = self.m.session("agent")
+        draft = s.add("The quote is 40", draft=True)
+        email = self.write("Email quoting 40", draft.number)
+        self.assertFalse(s.add("The quote is 40", draft=True).new)
+        self.assertTrue(s.add("The quote is 40", [draft.number]).new)
+        self.assertEqual(self.state(email), "on hold")
+
     def drafts(self):
         """Two drafts that rest on one fact, the second written after opening the first."""
         fee, s = self.mail("Fee is 4"), self.m.session("agent")

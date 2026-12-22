@@ -121,7 +121,8 @@ class RandomHistories(unittest.TestCase):
                 copy = {w for w in same if plain.sees(who, w)
                         and plain.state(w) in ("current", "on hold")}
                 sources = sources.union(*(plain.own(c, s) for c in copy))
-                keep = any(sources <= plain.sources[c] | {c} and labels <= plain.labels[c]
+                labels = labels.union(*(plain.labels[o] for c in copy for o in plain.own(c, s)))
+                keep = any((c in plain.drafts) == draft and sources <= plain.sources[c] | {c} and labels <= plain.labels[c]
                            and all(old == c or c in plain.replaced[old] for old in olds) for c in copy)
                 self.assertEqual(added.new, not keep)
                 if keep:

@@ -471,8 +471,9 @@ class Session:
                 labels = self._writable(self._limits().union(*map(m._labels, olds)))
             sources = {*self._opened(), *olds} if self.who != OWNER else set()
             if copy is not None:
-                sources |= self._own_changes(copy)
-            new = copy is None or not self._covers(copy, sources, olds, labels)
+                own = self._own_changes(copy)
+                sources, labels = sources | own, self._writable(labels.union(*map(m._labels, own)))
+            new = copy is None or not self._covers(copy, sources, olds, labels, draft)
             i = self._put(text, dated) if new else copy
             asked = bool(olds)
             if new:
@@ -528,11 +529,12 @@ class Session:
                 return i
         return None
 
-    def _covers(self, i, sources, olds, labels):
+    def _covers(self, i, sources, olds, labels, draft):
         """Whether an entry already has all of these, as when a save is simply repeated."""
         links = self.memory._links
         had = self.memory._ids("select label from limits where entry = ?", i)  # widened or not
-        return (sources <= {i, *links(i, "rests_on", up=True)}
+        was_draft = bool(self.memory._ids("select 1 from draft where entry = ?", i))
+        return (was_draft == draft and sources <= {i, *links(i, "rests_on", up=True)}
                 and set(olds) <= {i, *links(i, "replaces", up=True)} and labels <= set(had))
 
     def _writable(self, labels):
