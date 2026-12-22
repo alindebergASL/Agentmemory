@@ -78,10 +78,11 @@ def _open(session, number):
     return text + ("\n\nAround it:\n" + _cards(around) if around else "")
 
 
-def _add(session, text, replaces=()):
-    if isinstance(replaces, str):       # or it would be read one digit at a time
-        raise ValueError("replaces has to be a list of entry numbers.")
-    added = session.add(text, [int(n) for n in replaces or ()])
+def _add(session, text, replaces=(), uses=None):      # a program may offer its model `uses` too
+    if isinstance(replaces, str) or isinstance(uses, str):  # or it would be read digit by digit
+        raise ValueError("Entry numbers have to be given as a list.")
+    added = session.add(text, [int(n) for n in replaces or ()],
+                        uses=None if uses is None else [int(n) for n in uses])
     reply = f"Saved as #{added.number}." if added.new else f"Already saved as #{added.number}."
     if added.state == "on hold":
         reply += f"\nBut {added.why}." + _recheck(added.number)

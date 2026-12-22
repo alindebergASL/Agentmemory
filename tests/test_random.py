@@ -44,10 +44,9 @@ class Plain:
     def change(self, n):
         return n in self.notice.values() or any(n in new for new in self.replaced.values())
 
-    def own(self, job, draft):
-        """What the job did: its changes and, for a draft, its facts. Not its drafts."""
-        return {n for n in self.order if self.job[n] is job and n not in self.drafts
-                and (draft or self.change(n))}
+    def own(self, job):
+        """What the job saved: its facts and changes. Not its drafts."""
+        return {n for n in self.order if self.job[n] is job and n not in self.drafts}
 
     def olds(self, n):
         """What this took the place of, or took back."""
@@ -185,7 +184,7 @@ class RandomHistories(unittest.TestCase):
                 mine = {n for n in plain.order if plain.job[n] is job}
                 named, credit = mine & set(olds), read if in_order else mine & opened
                 sources, unlisted, unread = plain.basis(
-                    (late[1] if reply else opened) | plain.own(job, draft or not in_order), opened,
+                    (late[1] if reply else opened) | plain.own(job), opened,
                     set().union(*(credit - plain.news(c) | plain.sources[c] for c in same)) if repeat
                     else named.union(credit, *(plain.unread[n] for n in named)),
                     set(olds), uses)

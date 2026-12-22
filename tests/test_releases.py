@@ -305,6 +305,32 @@ class Releases(unittest.TestCase):
         with self.owner.release(fixed, warn=lambda *_: self.fail("warned")):
             pass
 
+    def test_work_built_on_a_note_is_held_when_the_fact_under_the_note_changes(self):
+        for listed in (False, True):
+            uses = lambda *numbers: {"uses": numbers} if listed else {}
+            job = self.memory.session("planner", f"cost{listed}")
+            fee = job.add(f"Freight fee is 4 ({listed})").number
+            cost = job.add(f"Landed cost is 104 ({listed})", **uses(fee)).number
+            total = job.add(f"Ten pallets come to 1040 ({listed})", **uses(cost)).number
+            offers = [job.add(f"Offer: 1040 ({listed})", draft=True, **uses(total)).number]
+            later = self.memory.session("planner", f"later{listed}")
+            later.open(total)
+            offers.append(later.add(f"Offer again: 1040 ({listed})", draft=True, **uses(total)).number)
+            self.assertTrue(all(map(self.released, offers)))
+            self.owner.add(f"Freight fee is 5 ({listed})", [fee])
+            self.assertFalse(any(map(self.released, offers)))
+
+    def test_a_fact_left_off_the_list_of_a_note_still_warns_about_work_built_on_it(self):
+        fee = self.job.add("Freight fee is 4").number
+        cost = self.job.add("Landed cost is 104", uses=[]).number
+        later = self.memory.session("planner", "later")
+        later.open(cost)
+        offer = later.add("Offer: 104", draft=True, uses=[cost]).number
+        self.assertEqual(self.owner.unlisted_changes(offer), [])
+        five = self.owner.add("Freight fee is 5", [fee]).number
+        self.assertTrue(self.released(offer))
+        self.assertEqual([(a.number, b.number) for a, b in self.owner.unlisted_changes(offer)], [(fee, five)])
+
     def test_a_list_cannot_leave_out_what_a_held_draft_rested_on(self):
         four = self.fact("Freight fee is 4")
         self.job.open(four)
