@@ -6,8 +6,10 @@ import hashlib
 import os
 import secrets
 
-from mcp.server.mcpserver import Context, MCPServer
-from mcp.types import ToolAnnotations
+import anyio
+from mcp import types
+from mcp.server.lowlevel import Server
+from mcp.server.stdio import stdio_server
 
 from .tools import INSTRUCTIONS, TOOLS, run
 
@@ -18,36 +20,41 @@ def build(memory, who, job=None, labels=()):
     """Each conversation is its own job. Which one a call belongs to is, in this order:
     the job named here, the Claude Code session that started this server, the conversation
     that Claude's apps name in the call, or else this run of the server."""
-    server = MCPServer("agent-memory", instructions=INSTRUCTIONS)
     code = os.environ.get("CLAUDE_CODE_SESSION_ID")
     fixed = job or (code and _job(code))
     unnamed = secrets.token_hex(8)
     memory.session(who, fixed or unnamed, labels)      # fail now, not at the first call
 
-    def session(ctx):
-        chat = (ctx.request_context.meta or {}).get("com.anthropic/session")
-        return memory.session(who, fixed or (_job(chat) if chat else unnamed), labels)
+    async def list_tools(ctx, params):
+        return types.ListToolsResult(tools=[_described(tool) for tool in TOOLS])
 
-    def find(words: str, ctx: Context) -> str:
-        return run(session(ctx), "find", {"words": words})
+    async def call_tool(ctx, params):
+        chat = (ctx.meta or {}).get("com.anthropic/session")
+        session = lambda: memory.session(who, fixed or (_job(chat) if chat else unnamed), labels)
+        # In a thread, so that waiting for another program does not stop the server.
+        text = await anyio.to_thread.run_sync(run, session, params.name, params.arguments or {})
+        return types.CallToolResult(content=[types.TextContent(type="text", text=text)])
 
-    def open(number: int, ctx: Context) -> str:
-        return run(session(ctx), "open", {"number": number})
+    return Server("agent-memory", instructions=INSTRUCTIONS,
+                  on_list_tools=list_tools, on_call_tool=call_tool)
 
-    def add(text: str, ctx: Context, replaces: list[int] | None = None) -> str:
-        return run(session(ctx), "add", {"text": text, "replaces": replaces})
 
-    def withdraw(number: int, ctx: Context, reason: str = "") -> str:
-        return run(session(ctx), "withdraw", {"number": number, "reason": reason})
+def serve(*args):
+    """Serve one assistant on standard input and output until it hangs up."""
+    server = build(*args)
 
-    for tool, command in zip(TOOLS, (find, open, add, withdraw), strict=True):
-        reads = tool["name"] in READS
-        server.add_tool(command, name=tool["name"], description=tool["description"],
-                        annotations=ToolAnnotations(read_only_hint=reads, destructive_hint=False,
-                                                    open_world_hint=False),
-                        meta={"anthropic/alwaysLoad": True},    # four short tools, always in view
-                        structured_output=False)
-    return server
+    async def talk():
+        async with stdio_server() as (read, write):
+            await server.run(read, write, server.create_initialization_options())
+
+    anyio.run(talk)
+
+
+def _described(tool):
+    return types.Tool(
+        **tool, _meta={"anthropic/alwaysLoad": True},       # four short tools, always in view
+        annotations=types.ToolAnnotations(read_only_hint=tool["name"] in READS,
+                                          destructive_hint=False, open_world_hint=False))
 
 
 def _job(conversation):

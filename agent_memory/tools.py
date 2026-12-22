@@ -52,9 +52,10 @@ def _recheck(number):
 
 
 def run(session, name, arguments):
-    """Carry out one tool call and return the text for the model."""
+    """Carry out one tool call and return the text for the model. `session` may also be a
+    function that starts one, so that a failure to start gets an answer too."""
     try:
-        return _COMMANDS[name](session, **arguments)
+        return _COMMANDS[name](session() if callable(session) else session, **arguments)
     except (NotFound, NotAllowed, ValueError) as error:
         return f"Not done. {error}"
     except sqlite3.OperationalError as error:

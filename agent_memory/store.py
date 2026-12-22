@@ -48,6 +48,7 @@ create trigger if not exists link_kept before delete on link
   begin select raise(abort, 'links are never deleted'); end;
 """
 
+TABLES = {"entry", "limits", "link", "access", "opened", "carried", "words"}
 OWNER = "owner"
 MAX_TEXT = 50_000
 MAX_HELD = 10
@@ -151,11 +152,18 @@ class Memory:
         if path != ":memory:" and not existed:
             if not create:
                 raise FileNotFoundError(path)
+            if not os.path.isdir(folder := os.path.dirname(path) or "."):
+                raise ValueError(f"There is no folder {folder}.")
             os.close(os.open(path, os.O_CREAT | os.O_RDWR, 0o600))
         self._lock, self._depth, self._memo = threading.RLock(), 0, {}
         self.db = sqlite3.connect(path, isolation_level=None, timeout=30, check_same_thread=False)
-        tables = {r[0] for r in self.db.execute("select name from sqlite_master")}
-        if existed and tables and "entry" not in tables:
+        try:
+            tables = {r[0] for r in self.db.execute("select name from sqlite_master")}
+        except sqlite3.OperationalError:
+            raise
+        except sqlite3.DatabaseError:       # not a database at all
+            tables = {"something else"}
+        if tables and not TABLES <= tables:
             self.db.close()
             raise ValueError(f"{path} belongs to another program.")
         # secure_delete makes erasing overwrite the words on disk. recursive_triggers
@@ -234,7 +242,10 @@ class Memory:
         return bool(self.db.execute(sql, {"i": i, **self._reader(who)}).fetchone())
 
     def _find_id(self, who, number):
-        ids = self._ids("select id from entry where number = ?", number)
+        try:
+            ids = self._ids("select id from entry where number = ?", number)
+        except OverflowError:       # larger than any number the database can hold
+            ids = []
         if not ids or not self._sees(who, ids[0]):
             raise NotFound(f"There is no entry #{number}.")
         return ids[0]
@@ -405,7 +416,8 @@ class Session:
             for i in olds:
                 e = m._entry(self.who, i, card=True)
                 if e.author == OWNER != self.who:
-                    raise NotAllowed(f"Only the owner can replace #{e.number}.")
+                    raise NotAllowed(f"Only the owner can replace #{e.number}."
+                                     " Tell them what changed and ask them to.")
                 if e.state in ("withdrawal", "withdrawn", "erased"):
                     raise NotAllowed(f"#{e.number} cannot be replaced. Its state is: {e.state}.")
             sources = {*self._opened(), *olds} if self.who != OWNER else set()

@@ -13,7 +13,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from unittest import mock
 
-from agent_memory import Memory
+from agent_memory import TOOLS, Memory
 
 HOME = Path(__file__).resolve().parents[1]
 needs_mcp = unittest.skipUnless(importlib.util.find_spec("mcp"), "the mcp package is not installed")
@@ -51,6 +51,7 @@ class Programs(unittest.TestCase):
         self.assertIn("Erased", self.owner("erase", a, "--keep", b))
         self.owner("withdraw", b, "wrong")
         self.owner("open", 12, ok=False)
+        self.assertIn("There is no entry", self.owner("open", 10**30, ok=False))
 
     def test_an_old_sqlite_is_refused_before_a_file_is_made(self):
         with mock.patch("sqlite3.sqlite_version_info", (3, 41, 2)):
@@ -101,6 +102,46 @@ class Programs(unittest.TestCase):
         self.assertEqual(self.rests_on(unnamed), "nothing")
 
     @needs_mcp
+    def test_the_server_answers_when_it_cannot_start_a_job(self):
+        from mcp import Client
+
+        from agent_memory.server import build
+
+        self.owner("connect")
+        memory = Memory(self.file)
+        self.addCleanup(memory.close)
+        memory.db.execute("pragma busy_timeout=50")
+        blocker = sqlite3.connect(self.file, isolation_level=None)
+        self.addCleanup(blocker.close)
+
+        async def talk():
+            async with Client(build(memory, "claude")) as c:
+                async def find():
+                    return (await c.call_tool("find", {"words": "fee"})).content[0].text
+                blocker.execute("begin immediate")
+                busy = await find()
+                blocker.execute("rollback")
+                self.owner("remove", "claude")
+                return busy, await find()
+
+        busy, removed = asyncio.run(talk())
+        self.assertEqual(busy, "Not done. Memory is busy. Try again.")
+        self.assertEqual(removed, "Not done. claude has no access to this memory")
+
+    def test_files_that_are_not_a_memory_are_left_alone(self):
+        other = sqlite3.connect(self.file)
+        other.execute("create table entry(id integer primary key, title text)")
+        other.commit()
+        other.close()
+        before = Path(self.file).read_bytes()
+        self.assertIn("belongs to another program", self.owner("init", ok=False))
+        self.assertEqual(Path(self.file).read_bytes(), before)
+        Path(self.file).write_text("Just some notes. " * 100)
+        self.assertIn("belongs to another program", self.owner("held", ok=False))
+        self.file += "/no/such.db"
+        self.assertIn("no folder", self.owner("init", ok=False))
+
+    @needs_mcp
     def test_a_resumed_claude_code_session_keeps_its_links(self):
         self.owner("init")
         self.owner("allow", "claude")
@@ -134,8 +175,7 @@ class Programs(unittest.TestCase):
 
         found = asyncio.run(tools())
         self.assertEqual([t.name for t in found if t.annotations.read_only_hint], ["find", "open"])
-        for tool in found:
-            self.assertNotIn("ctx", tool.input_schema["properties"])
+        self.assertEqual([t.input_schema for t in found], [t["input_schema"] for t in TOOLS])
         self.owner("allow", "claude", "plan")
         self.owner("connect")       # again, without taking away what it has
         self.owner("add", "Plan: 2 shipments", "--label", "plan")

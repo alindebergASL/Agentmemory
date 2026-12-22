@@ -60,6 +60,7 @@ def _details(entry):
 
 def _connect(file, who):
     from . import server  # noqa: F401  (stop here if the mcp extra is missing)
+    Memory(":memory:").owner().allow(who)       # refuse an unusable name before making a file
     file = os.path.abspath(file)
     memory = Memory(file, create=True)
     try:
@@ -81,8 +82,8 @@ def _run(args):
     if args.command == "connect":
         return _connect(args.file, args.who)
     if args.command == "serve":
-        from .server import build
-        build(Memory(args.file), args.who, args.job, args.label).run("stdio")
+        from .server import serve
+        serve(Memory(args.file), args.who, args.job, args.label)
         return
     owner = Memory(args.file, create=args.command == "init").owner()
     match args.command:
@@ -130,7 +131,8 @@ def main():
     except ModuleNotFoundError as error:
         if error.name != "mcp":
             raise
-        sys.exit("Serving assistants needs the mcp extra: pip install 'agent-memory[mcp]'")
+        sys.exit("Serving assistants needs the mcp package too. Install Agent Memory as shown at"
+                 " https://github.com/alindebergASL/Agentmemory")
     except FileNotFoundError:
         sys.exit(f"There is no memory at {args.file}. Start one with init.")
     except (NotFound, NotAllowed, ValueError, sqlite3.NotSupportedError) as error:

@@ -21,7 +21,8 @@ agent-memory memory.db connect
 
 `connect` starts the memory in the current folder if there is none, lets an assistant named `claude`
 use it, and prints two things to copy: one command for Claude Code, and one block of settings for
-Claude Desktop. Both apps can share the file. Then tell it something as yourself, and ask Claude
+Claude Desktop. If the Desktop settings already have an `mcpServers` part, add `memory` inside it
+instead of a second one. Both apps can share the file. Then tell it something as yourself, and ask Claude
 about it in a new conversation:
 
 ```sh
@@ -93,11 +94,16 @@ again that it is current and that the readers may see it, and nothing can change
   email and other people's text to an assistant's session, such as one named `mail`, instead.
 - Work based only on a card inherits its limits but does not go on hold with it. That includes words
   copied from the card of a held entry, unless the new entry is saved as replacing it.
+- The links cannot tell which opened entry a note really used. In a long conversation, an unrelated
+  note saved after opening a fact goes on hold when that fact changes.
 - A new entry that matters to finished work but replaces nothing does not put that work on hold.
 - A replacement hidden from a reader still shows that something changed, without saying what.
 - Holds depend on someone recording that a fact was replaced. `add` answers with the five closest
   entries to prompt for it. No model has been tried on this yet.
-- Search matches words, not meanings. Its ranking counts hidden entries too, so the order of results
+- To copy a memory, stop the servers first. While it is in use, the newest entries may still be in
+  the `-wal` file beside it.
+- Search matches words, not meanings. In writing without spaces between words, such as Japanese, a
+  whole unbroken run counts as one word. Its ranking counts hidden entries too, so the order of results
   can hint that a word appears in one. It never shows which entry or what it says.
 - Erasing finds repeated wording and recorded links, not a loose retelling elsewhere. It does not
   reach backups or copies of the file.
