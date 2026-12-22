@@ -16,6 +16,9 @@ from pathlib import Path
 from agent_memory import Memory, NotAllowed, NotFound
 
 
+not_yet = unittest.expectedFailure      # the page is ahead of the code: remove once it passes
+
+
 class Story(unittest.TestCase):
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
@@ -219,6 +222,76 @@ class Lists(Story):
         draft = self.listed("Poster", [sign])
         self.fact("The red room is booked", [room])
         self.waits(draft)
+
+
+class OneReply(Story):
+    """One reply changes a fact its job had read and saves a draft, in either order. The model wrote
+    both before it saw an answer to either."""
+
+    def both_orders(self, change, uses=None):
+        """The draft from each order, in a job of its own. The fact is one the job saved."""
+        found = []
+        for first in ("change", "draft"):
+            writer = self.connect(first)
+            with writer.reply():
+                old = writer.add(f"The {first} meeting is at 7").number
+            listed = None if uses is None else [old][:uses]
+            save = lambda: writer.add("Arrive at 7", draft=True, uses=listed).number
+            with writer.reply():
+                if first == "change":
+                    change(writer, old)
+                    draft = save()
+                else:
+                    draft = save()
+                    change(writer, old)
+            found.append((writer, draft))
+        return found
+
+    @staticmethod
+    def correct(writer, old):
+        writer.add("The meeting is at 9", [old])
+
+    @not_yet
+    def test_a_draft_with_no_list_waits_for_a_later_reply(self):
+        for writer, draft in self.both_orders(self.correct):
+            self.waits(draft)
+            with writer.reply():
+                again = writer.add("Arrive at 9", [draft], draft=True).number
+            self.goes_out(again)
+
+    @not_yet
+    def test_the_same_when_the_fact_was_opened(self):
+        helper = self.memory.session("helper", "times")
+        time = helper.add("The meeting is at 7").number
+        with self.writer.reply():
+            self.writer.open(time)
+        with self.writer.reply():
+            self.writer.add("The meeting is at 9", [time])
+            draft = self.draft("Arrive at 7")
+        self.waits(draft)
+
+    @not_yet
+    def test_the_same_when_the_fact_is_withdrawn(self):
+        for _, draft in self.both_orders(lambda writer, old: writer.withdraw(old)):
+            self.waits(draft)
+
+    def test_a_draft_that_lists_the_old_fact_waits(self):
+        for _, draft in self.both_orders(self.correct, uses=1):
+            self.waits(draft)
+
+    @not_yet
+    def test_a_draft_that_left_it_off_its_list_only_brings_a_warning(self):
+        for _, draft in self.both_orders(self.correct, uses=0):
+            found = []
+            with self.owner.release(draft, warn=lambda was, now: found.append(now.text)):
+                pass
+            self.assertEqual(found, ["The meeting is at 9"])
+
+    def test_a_new_fact_that_changes_nothing_does_not_hold_the_draft(self):
+        with self.writer.reply():
+            self.writer.add("Lunch is at 12")
+            draft = self.draft("Menu")
+        self.goes_out(draft)
 
 
 class Point2Changed(Story):

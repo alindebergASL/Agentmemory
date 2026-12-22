@@ -11,7 +11,9 @@ changes only when the owner decides so.
 
 - **Stops.** You cannot approve a draft when a fact it lists has changed, or a fact behind one of those,
   or behind the draft it replaces. It stays stopped until the assistant reads the change and then, in a
-  later reply, does the draft again. With no list, everything opened or saved in that job counts.
+  later reply, does the draft again. With no list, everything opened or saved in that job counts. If one
+  reply both saves a draft with no list and changes a fact the job had opened or saved, the draft
+  waits for a later reply, whichever came first.
 - **Only warns.** Something the assistant had opened or saved in that job has changed, but the draft, or a
   note behind it, did not list it. You see the old and new words in `drafts` and when you approve,
   and you can still approve. The warning cannot tell a forgotten fact from one that does not matter.
