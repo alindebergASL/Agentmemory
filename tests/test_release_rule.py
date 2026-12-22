@@ -1,14 +1,14 @@
 """Cases for the numbered points of RELEASE_RULE.md, one class for each.
 
 The example at the top of that page, with its repeats and late saves, has its own checks elsewhere.
-No draft here comes with a list of the facts it uses, so everything its writer opened or saved counts.
+Outside `Point1Lists`, no draft comes with a list of the facts it uses, so everything its writer opened
+or saved counts.
 
 Written from the page, not from the code. When one fails, decide which of the two is wrong before
 changing either. Each test is a short story that ends in `goes_out` or `waits`.
 
 `not_yet` marks the places where the code is known to break the page. Fixing one makes its test
-report an unexpected success, and the mark can go. `no_lists_yet` marks stories to write out once a
-draft can come with its list.
+report an unexpected success, and the mark can go.
 """
 
 import tempfile
@@ -20,7 +20,6 @@ from agent_memory import Memory, NotAllowed, NotFound
 
 
 not_yet = unittest.expectedFailure
-no_lists_yet = unittest.skip("a draft cannot list the facts it uses yet")
 
 
 class Story(unittest.TestCase):
@@ -134,7 +133,6 @@ class Point1FactsItUses(Story):
         self.fact("The meeting is on Thursday", [day])
         self.waits(draft)
 
-    @not_yet
     def test_what_another_connection_of_the_same_job_opened_counts_too(self):
         day = self.fact("The meeting is on Tuesday")
         other = self.connect()
@@ -143,17 +141,78 @@ class Point1FactsItUses(Story):
         self.fact("The meeting is on Thursday", [day])
         self.waits(draft)
 
-    @no_lists_yet
+
+class Point1Lists(Story):
+    """The writer reads the fee and the dock, and its draft lists only the dock."""
+
+    def setUp(self):
+        super().setUp()
+        self.fee, self.dock = self.fact("The fee is 4"), self.fact("Pallets leave dock 2")
+        self.writer.open(self.fee)
+        self.writer.open(self.dock)
+        self.note = self.listed("Dispatch note", [self.dock])
+
+    def listed(self, text, uses, replaces=(), by=None):
+        return (by or self.writer).add(text, replaces, draft=True, uses=uses).number
+
+    def warnings(self, number, to=()):
+        found = []
+        with self.owner.release(number, to, warn=lambda was, now: found.append((was.text, now.text))):
+            pass
+        return found
+
     def test_a_listed_fact_changes(self):
-        """The draft waits."""
+        self.fact("Pallets leave dock 3", [self.dock])
+        self.waits(self.note)
 
-    @no_lists_yet
     def test_a_fact_that_was_read_but_not_listed_changes(self):
-        """The draft goes out, with a warning that names the change."""
+        self.fact("The fee is 5", [self.fee])
+        self.assertEqual(self.warnings(self.note), [("The fee is 4", "The fee is 5")])
+        self.goes_out(self.note)
 
-    @no_lists_yet
+    def test_it_is_withdrawn(self):
+        self.owner.withdraw(self.fee, "No fee after all")
+        self.assertEqual(self.warnings(self.note), [("The fee is 4", "No fee after all")])
+
     def test_nothing_that_was_read_has_changed(self):
-        """The draft goes out with no warning. The same when a fact its writer never read changes."""
+        self.assertEqual(self.warnings(self.note), [])
+        self.fact("Parking costs 5", [self.fact("Parking costs 4")])
+        self.assertEqual(self.warnings(self.note), [])
+
+    def test_the_change_is_taken_back(self):
+        self.owner.withdraw(self.fact("The fee is 5", [self.fee]))
+        self.assertEqual(self.warnings(self.note), [])
+
+    def test_the_change_was_read_before_writing(self):
+        self.writer.open(self.fact("The fee is 5", [self.fee]))
+        self.assertEqual(self.warnings(self.listed("Second dispatch note", [self.dock])), [])
+
+    def test_a_listed_fact_had_already_changed(self):
+        self.fact("Pallets leave dock 3", [self.dock])
+        self.refused_or_waits(lambda: self.listed("Second dispatch note", [self.dock]))
+
+    def test_a_listed_draft_brings_the_facts_behind_it(self):
+        handout = self.listed("Handout", [self.note], by=self.connect("handout"))
+        self.goes_out(handout)
+        self.fact("Pallets leave dock 3", [self.dock])
+        self.waits(handout)
+
+    def test_a_shorter_list_does_not_free_a_waiting_draft(self):
+        self.fact("Pallets leave dock 3", [self.dock])
+        self.refused_or_waits(lambda: self.listed("Dispatch note, tidier", [], [self.note]))
+
+    def test_leaving_a_fact_off_the_list_does_not_make_the_draft_less_private(self):
+        self.owner.allow("writer", ["pay"])
+        self.writer.open(self.owner.add("Sam earns 40", labels=["pay"]).number)
+        self.waits(self.listed("Second dispatch note", [self.dock]), ["helper"])
+
+    @not_yet
+    def test_a_listed_note_was_saved_after_another_note_that_changes(self):
+        room = self.writer.add("The blue room is booked").number
+        sign = self.writer.add("The sign points to the blue room").number
+        draft = self.listed("Poster", [sign])
+        self.fact("The red room is booked", [room])
+        self.waits(draft)
 
 
 class Point2NewestVersion(Story):
@@ -306,7 +365,6 @@ class Point4Freeing(Story):
         self.connect().open(self.thursday)
         self.refused_or_waits(lambda: self.draft("Agenda for Tuesday", [self.old]))
 
-    @not_yet
     def test_replacing_the_change_without_reading_it(self):
         writer = self.connect("quote")
         fee = writer.add("The fee is 4").number
@@ -445,7 +503,6 @@ class Point7NothingElse(Story):
         self.fact("Parking costs 5", [parking])
         self.goes_out(draft)
 
-    @not_yet
     def test_a_draft_done_twice_is_withdrawn_and_another_draft_carries_on(self):
         first = self.draft("Menu")
         second = self.draft("Menu, tidier", [first])
@@ -487,7 +544,6 @@ class Programs(Story):
         self.fact("The meeting is on Thursday", [day])
         self.waits(agenda)
 
-    @not_yet
     def test_claude_and_a_fact_it_saved(self):
         claude = self.connect("chat", in_order=False)
         day = claude.add("The meeting is on Tuesday").number
