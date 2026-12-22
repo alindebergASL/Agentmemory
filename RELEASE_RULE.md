@@ -1,24 +1,25 @@
 # When a draft may go out
 
-**A draft may go out only if everything its writer had seen when writing it still stands, and
-everyone who will get it is allowed to see all of that. If memory cannot tell, the draft waits.**
+**A draft may go out only if nothing behind it has changed without its writer seeing the change, and
+everyone who will get it is allowed to see what is behind it. If memory cannot tell, the draft waits.**
 
 This page is the rule. If the code or a test disagrees with it, one of them is wrong, and the page
 is changed only on purpose.
 
 ## What that means
 
-1. **Seen** is everything the writer had opened or saved in that job before writing, used or not, and
-   everything those entries were based on in turn. Memory cannot tell which ones mattered, so all count.
-2. **Still stands** means nobody has replaced or withdrawn it. If a correction is itself withdrawn,
-   the earlier fact stands again, as if the correction had never been made.
+1. **Behind it** is everything the writer had opened or saved in that job before writing, used or not,
+   and everything behind those entries in turn. Memory cannot tell which ones mattered, so all count.
+2. **Changed** means replaced or withdrawn. If a correction is itself withdrawn, the earlier fact
+   stands again, as if the correction had never been made.
 3. **Rewording a draft changes no fact.** Only the newest version may go out, but work based on the
    older version does not wait because of the new wording.
-4. **A waiting draft is freed in one way:** its writer opens what changed, then saves a new version.
-   The words may stay the same. Sending the old save again, rewording it, reconnecting, or somebody
-   else reading the change does not free it.
-5. **Allowed to see** follows the same trail. A draft is as private as the most private thing its
-   writer had seen, unless the owner opens that draft up.
+4. **A waiting draft is freed in one way,** unless the change is taken back: someone opens what
+   changed, then saves a new version. The words may stay the same. Sending the old save again,
+   rewording it, reconnecting, or somebody else reading the change does not free it.
+5. **Allowed to see** follows the same trail. A draft is as private as everything behind it taken
+   together, unless the owner opens that draft up. If a new version of a draft is more private than the
+   old one, work based on the old one waits.
 6. **The check happens as the draft goes out,** not earlier. An approval given before a change does not count.
 7. **Nothing else makes a draft wait.** A change to something its writer never saw does not.
 
