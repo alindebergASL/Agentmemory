@@ -16,9 +16,6 @@ from pathlib import Path
 from agent_memory import Memory, NotAllowed, NotFound
 
 
-not_yet = unittest.expectedFailure      # the page is ahead of the code: remove once it passes
-
-
 class Story(unittest.TestCase):
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
@@ -251,7 +248,6 @@ class OneReply(Story):
     def correct(writer, old):
         writer.add("The meeting is at 9", [old])
 
-    @not_yet
     def test_a_draft_with_no_list_waits_for_a_later_reply(self):
         for writer, draft in self.both_orders(self.correct):
             self.waits(draft)
@@ -259,7 +255,6 @@ class OneReply(Story):
                 again = writer.add("Arrive at 9", [draft], draft=True).number
             self.goes_out(again)
 
-    @not_yet
     def test_the_same_when_the_fact_was_opened(self):
         helper = self.memory.session("helper", "times")
         time = helper.add("The meeting is at 7").number
@@ -270,7 +265,6 @@ class OneReply(Story):
             draft = self.draft("Arrive at 7")
         self.waits(draft)
 
-    @not_yet
     def test_the_same_when_the_fact_is_withdrawn(self):
         for _, draft in self.both_orders(lambda writer, old: writer.withdraw(old)):
             self.waits(draft)
@@ -279,7 +273,6 @@ class OneReply(Story):
         for _, draft in self.both_orders(self.correct, uses=1):
             self.waits(draft)
 
-    @not_yet
     def test_a_draft_that_left_it_off_its_list_only_brings_a_warning(self):
         for _, draft in self.both_orders(self.correct, uses=0):
             found = []
@@ -664,6 +657,27 @@ class NotCaught(Story):
         day = claude.add("The meeting is on Tuesday").number
         claude.open(claude.add("The meeting is on Thursday", [day]).number)
         self.goes_out(claude.add("Agenda for Tuesday").number)
+
+    def test_a_new_fact_saved_after_the_draft_in_the_same_reply(self):
+        with self.writer.reply():
+            draft = self.draft("Menu for 12")
+            lunch = self.writer.add("Lunch is at 12").number
+        self.fact("Lunch is at 1", [lunch])
+        self.goes_out(draft)
+        self.assertEqual(self.owner.unlisted_changes(draft), [])
+
+    def test_a_fact_another_jobs_note_left_out_and_the_drafts_reply_changes_first(self):
+        dock = self.fact("Pallets leave dock 2")
+        fee = self.writer.add("The fee is 4").number
+        total = self.writer.add("The total is 14", uses=[dock]).number
+        other = self.connect("quote")
+        with other.reply():
+            other.open(total)
+        with other.reply():
+            other.add("The fee is 5", [fee])
+            quote = other.add("Quote at 14", draft=True, uses=[total]).number
+        self.goes_out(quote)
+        self.assertEqual(self.owner.unlisted_changes(quote), [])
 
     def test_a_mistake_fixed_only_in_a_draft(self):
         _, agenda = self.agenda()
