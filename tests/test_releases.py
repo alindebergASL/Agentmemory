@@ -1,6 +1,7 @@
 """What may be released after a correction, with real files, reconnecting and two programs.
 
 The first four checks came with an outside review."""
+import itertools
 import subprocess
 import sys
 import tempfile
@@ -277,6 +278,45 @@ class Releases(unittest.TestCase):
             self.job.open(five)
         with self.job.reply():
             self.assertTrue(self.released(self.job.add("Quote at 5", [late.number], draft=True).number))
+
+    def test_a_draft_does_not_know_what_its_own_reply_changes_whichever_comes_first(self):
+        cases = itertools.product(("opened", "saved", "behind"), ("replace", "withdraw"), (True, False))
+        for number, (known, how, draft_first) in enumerate(cases):
+            with self.subTest(known=known, how=how, draft_first=draft_first):
+                job = self.memory.session("planner", f"job{number}")
+                other = self.memory.session("planner", f"other{number}")
+                fee = (job if known == "saved" else other).add("Freight fee is 4").number
+                if known == "opened":
+                    job.open(fee)
+                elif known == "behind":     # it read only a note based on the fee
+                    job.open(other.add("Landed cost is 104", uses=[fee]).number)
+
+                def change():
+                    job.withdraw(fee) if how == "withdraw" else job.add("Freight fee is 5", [fee])
+
+                def write():
+                    drafts.append(job.add("Quote at 4", draft=True).number)
+                    drafts.append(job.add("Cost note at 4").number)
+                    drafts.append(job.add("Quote that lists nothing", draft=True, uses=[]).number)
+                drafts = []
+                with job.reply():
+                    for call in (write, change) if draft_first else (change, write):
+                        call()
+                self.assertEqual(list(map(self.released, drafts)), [False, False, True])
+                self.assertEqual(len(self.owner.unlisted_changes(drafts[2])), 1)    # it only warns
+                with job.reply():
+                    later = [job.add("Quote at 5", drafts[:1], draft=True).number,
+                             job.add("Another quote at 5", draft=True).number]
+                self.assertTrue(all(map(self.released, later)))
+
+    def test_a_new_fact_does_not_hold_a_draft_from_the_same_reply(self):
+        self.job.open(self.fact("Freight fee is 4"))
+        with self.job.reply():
+            dock = self.job.add("The load uses dock 2").number
+            note = self.job.add("Pallets leave dock 2", draft=True).number
+        self.assertTrue(self.released(note))
+        self.fact("The load uses dock 3", [dock])
+        self.assertFalse(self.released(note))
 
     def test_what_a_reply_opens_is_not_taken_to_be_used_in_that_reply(self):
         fee = self.fact("Freight fee is 4")
