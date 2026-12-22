@@ -1,5 +1,9 @@
 """The owner's command line, and the way to start a server for an assistant."""
 import argparse
+import json
+import os
+import shlex
+import subprocess
 import sys
 
 from .store import Memory, NotAllowed, NotFound, Undecided
@@ -38,9 +42,11 @@ def _parser():
     sub = command("erase", "destroy the words of an entry", "number")
     sub.add_argument("--also", type=int, nargs="*", default=[], help="erase these as well")
     sub.add_argument("--keep", type=int, nargs="*", default=[], help="leave these as they are")
+    sub = command("connect", "let an assistant in and show how to connect it to Claude")
+    sub.add_argument("who", nargs="?", default="claude")
     sub = command("serve", "serve one assistant over MCP on standard input and output")
     sub.add_argument("who")
-    sub.add_argument("--job", help="continue a named job; otherwise each start is a new one")
+    sub.add_argument("--job", help="continue a named job; otherwise each conversation is its own")
     sub.add_argument("--label", action="append", default=[], help="limit everything it writes")
     return parser
 
@@ -51,10 +57,31 @@ def _details(entry):
             f"\nrests on: {numbers(entry.rests_on)}\nreplaces: {numbers(entry.replaces)}")
 
 
+def _connect(file, who):
+    from . import server  # noqa: F401  (stop here if the mcp extra is missing)
+    file = os.path.abspath(file)
+    memory = Memory(file, create=True)
+    try:
+        memory.session(who)
+    except NotAllowed:
+        memory.owner().allow(who)
+    # Full paths, because Claude Desktop does not start servers from a terminal. -P, so that
+    # a file in the folder Claude is working in cannot pass itself off as part of this program.
+    words = [sys.executable, "-P", "-m", "agent_memory", file, "serve", who]
+    line = subprocess.list2cmdline(words) if os.name == "nt" else shlex.join(words)
+    entry = {"mcpServers": {"memory": {"command": words[0], "args": words[1:]}}}
+    print(f"{who} may use {file}\n\nClaude Code: run this once in a terminal.\n\n"
+          f"claude mcp add --scope user memory -- {line}\n\n"
+          "Claude Desktop: open Settings, Developer, Edit Config. Add this to the file, then quit"
+          f" Claude and open it again.\n\n{json.dumps(entry, indent=2, ensure_ascii=False)}")
+
+
 def _run(args):
+    if args.command == "connect":
+        return _connect(args.file, args.who)
     if args.command == "serve":
         from .server import build
-        build(Memory(args.file).session(args.who, args.job, args.label)).run("stdio")
+        build(Memory(args.file), args.who, args.job, args.label).run("stdio")
         return
     owner = Memory(args.file, create=args.command == "init").owner()
     match args.command:
@@ -99,6 +126,10 @@ def main():
         print("Nothing was erased. These rest on it or share its words. Put each after"
               " --also or --keep:\n", *map(show, undecided.entries), sep="\n")
         sys.exit(1)
+    except ModuleNotFoundError as error:
+        if error.name != "mcp":
+            raise
+        sys.exit("Serving assistants needs the mcp extra: pip install 'agent-memory[mcp]'")
     except FileNotFoundError:
         sys.exit(f"There is no memory at {args.file}. Start one with init.")
     except (NotFound, NotAllowed, ValueError) as error:

@@ -1,7 +1,7 @@
 # Agent Memory
 
 A small memory that any assistant can use. It is one log that is never edited, two kinds of
-link, and four commands. It does not import or need Work Agent, the rest of this repository.
+link, and four commands.
 
 - **Rests on** is recorded by the code when an assistant opens an entry and then writes something.
 - **Replaces** is recorded when an entry takes over from an older one.
@@ -9,21 +9,43 @@ link, and four commands. It does not import or need Work Agent, the rest of this
 Whether an entry is current, replaced or on hold is worked out from those links on every read.
 There are no summaries, no background jobs and no model inside.
 
-## Start
+## Connect it to Claude on your computer
 
-Python 3.11 or later. The library and the owner's commands need nothing else; serving assistants
-over MCP needs the `mcp` extra.
+Install it once with [uv](https://docs.astral.sh/uv/getting-started/installation/), which also
+brings a suitable Python:
 
 ```sh
-pip install './memory[mcp]'
+uv tool install "agent-memory[mcp] @ git+https://github.com/alindebergASL/Agentmemory"
+agent-memory memory.db connect
+```
+
+`connect` starts the memory in the current folder if there is none, lets an assistant named `claude`
+use it, and prints two things to copy: one command for Claude Code, and one block of settings for
+Claude Desktop. Both apps can share the file. Then tell it something as yourself, and ask Claude
+about it in a new conversation:
+
+```sh
+agent-memory memory.db add "The office printer is called Gerald"
+```
+
+Claude is told how to use the memory by [100 words](agent_memory/instructions.txt) that the server
+sends. If an app does not pass them on, paste them into your instructions for Claude there.
+
+## Use it with other assistants
+
+Python 3.11 or later. The library and the owner's commands need nothing else; serving assistants
+over MCP needs the `mcp` extra. From a copy of this repository:
+
+```sh
+pip install '.[mcp]'
 agent-memory work.db init
 agent-memory work.db allow purchasing plan quotes     # an assistant, and the labels it may see
 agent-memory work.db allow logistics plan
 agent-memory work.db add "Plan: 10 units in 2 shipments" --label plan
-agent-memory work.db serve purchasing                 # one assistant, one job, over MCP
+agent-memory work.db serve purchasing                 # one assistant, over MCP
 ```
 
-Point any MCP client at the `serve` command, and start one server per conversation. From Python:
+Point any MCP client at the `serve` command. From Python:
 
 ```python
 from agent_memory import INSTRUCTIONS, TOOLS, Memory, run
@@ -32,7 +54,7 @@ session = Memory("work.db").session("purchasing")
 run(session, "find", {"words": "shipments"})   # the text to hand back to the model
 ```
 
-`INSTRUCTIONS` is everything the model is told: [100 words](agent_memory/instructions.txt).
+`INSTRUCTIONS` is everything the model is told, the same 100 words.
 `TOOLS` describes the four commands in the form most model APIs take.
 
 ## What the code enforces
@@ -57,10 +79,16 @@ again that it is current and that the readers may see it, and nothing can change
   commands, is not bound by the rules. An assistant that can run shell commands should reach
   memory through a server running as another user, for example with `sudo -u memory` allowed for
   that one exact `serve` command, or in a container.
-- The code knows what an assistant was shown *in this job*. Give each conversation its own job, and
-  do not carry text between jobs outside the memory. Some MCP clients restart a server in the middle
-  of a conversation, which would start a new job and lose its links and limits. Pass `--job` with a
-  name for the conversation to carry on where it left off.
+- Claude Code can run shell commands, so connected as above it could go around the rules. That is
+  fine for trying it out with nothing private in it, not for keeping one assistant's work from another.
+- The code knows what an assistant was shown *in this job*, so each conversation is its own job. Do
+  not carry text between them outside the memory. The server recognises a Claude Code session, also
+  when it is resumed, and any app that sends Claude's conversation id (`com.anthropic/session`) with
+  each call. With other apps, one run of the server is one job: chats that share it share links and
+  limits, so more goes on hold than should, and a restart in mid-conversation loses them. If you start
+  the server yourself, `--job` names the conversation.
+- Forking a Claude Code session, or `/clear`, does not split or carry over the job exactly: a fork
+  starts without the links of the original, and `/clear` may keep the old ones.
 - Anything added with the owner's command line counts as the owner's word, instructions included. Give
   email and other people's text to an assistant's session, such as one named `mail`, instead.
 - Work based only on a card inherits its limits but does not go on hold with it. That includes words
@@ -74,9 +102,21 @@ again that it is current and that the readers may see it, and nothing can change
 - Erasing finds repeated wording and recorded links, not a loose retelling elsewhere. It does not
   reach backups or copies of the file.
 
+## Before hosting it online
+
+Claude on the web and on a phone can only reach a server on the internet. Nothing here does that yet.
+What would have to change:
+
+- **Who is calling** is a name on the command line. A hosted server must take it from a sign-in.
+- **The conversation** must come with every call, because hosted servers keep nothing between calls.
+  Claude's apps send an id, but not always, so a call without one needs a safe answer.
+- **The owner's commands** work on the file directly, so the owner needs a way in from outside.
+- **One file, one place.** Two copies cannot be merged, so the computer would use the hosted one too.
+- **Every call takes the file's one write lock.** That suits one person, not many at once.
+
 ## Tests
 
-From this folder, with no model and no network:
+With no model and no network (the MCP tests are skipped without the `mcp` extra):
 
 ```sh
 python -m unittest discover -s tests -t .

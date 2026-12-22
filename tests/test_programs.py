@@ -1,6 +1,8 @@
 """The command line and the server as separate programs sharing one file."""
 import asyncio
 import importlib.util
+import json
+import os
 import re
 import subprocess
 import sys
@@ -9,7 +11,10 @@ import unittest
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+from agent_memory import Memory
+
 HOME = Path(__file__).resolve().parents[1]
+needs_mcp = unittest.skipUnless(importlib.util.find_spec("mcp"), "the mcp package is not installed")
 
 
 class Programs(unittest.TestCase):
@@ -54,26 +59,94 @@ class Programs(unittest.TestCase):
         for n in numbers:
             self.owner("open", n)
 
-    @unittest.skipUnless(importlib.util.find_spec("mcp"), "the mcp package is not installed")
-    def test_two_assistants_over_mcp(self):
+    def client(self, who, **env):
         from mcp import Client, StdioServerParameters
         from mcp.client.stdio import stdio_client
 
+        return Client(stdio_client(StdioServerParameters(
+            command=sys.executable, args=["-m", "agent_memory", self.file, "serve", who],
+            cwd=str(HOME), env=env)))
+
+    def rests_on(self, number):
+        return re.search("rests on: (.*)", self.owner("open", number))[1]
+
+    @needs_mcp
+    def test_two_chats_in_one_server_stay_apart(self):
+        """Claude's apps can run one server for every chat, and name the chat in each call."""
+        self.owner("init")
+        self.owner("allow", "claude")
+        fee = self.number(self.owner("add", "The fee is 4 dollars per order"))
+
+        async def talk():
+            async with self.client("claude") as c:
+                async def call(chat, name, **arguments):
+                    meta = {"com.anthropic/session": chat} if chat else None
+                    return (await c.call_tool(name, arguments, meta=meta)).content[0].text
+
+                await call("v1.one/with+odd=signs", "open", number=fee)
+                return [self.number(await call(chat, "add", text=f"Note from {chat}"))
+                        for chat in ("v1.one/with+odd=signs", "v1.two", None)]
+
+        one, two, unnamed = asyncio.run(talk())
+        self.assertEqual(self.rests_on(one), f"#{fee}")
+        self.assertEqual(self.rests_on(two), "nothing")
+        self.assertEqual(self.rests_on(unnamed), "nothing")
+
+    @needs_mcp
+    def test_a_resumed_claude_code_session_keeps_its_links(self):
+        self.owner("init")
+        self.owner("allow", "claude")
+        fee = self.number(self.owner("add", "The fee is 4 dollars per order"))
+
+        async def once(session, name, **arguments):
+            async with self.client("claude", CLAUDE_CODE_SESSION_ID=session) as c:
+                return (await c.call_tool(name, arguments)).content[0].text
+
+        asyncio.run(once("a", "open", number=fee))
+        same = self.number(asyncio.run(once("a", "add", text="Quote at 4")))
+        other = self.number(asyncio.run(once("b", "add", text="Unrelated")))
+        self.assertEqual(self.rests_on(same), f"#{fee}")
+        self.assertEqual(self.rests_on(other), "nothing")
+
+    @needs_mcp
+    def test_connect_prints_settings_that_work(self):
+        from mcp import Client, StdioServerParameters
+        from mcp.client.stdio import stdio_client
+
+        said = self.owner("connect")
+        self.assertIn("claude mcp add --scope user memory -- ", said)
+        server = json.loads(said[said.index("{"):])["mcpServers"]["memory"]
+
+        async def tools():
+            # Started from a folder it does not know, which holds a file named like one it uses.
+            (Path(self.file).parent / "json.py").write_text("raise SystemExit('wrong file')")
+            async with Client(stdio_client(StdioServerParameters(
+                    **server, cwd=os.path.dirname(self.file), env={"PYTHONPATH": str(HOME)}))) as c:
+                return (await c.list_tools()).tools
+
+        found = asyncio.run(tools())
+        self.assertEqual([t.name for t in found if t.annotations.read_only_hint], ["find", "open"])
+        for tool in found:
+            self.assertNotIn("ctx", tool.input_schema["properties"])
+        self.owner("allow", "claude", "plan")
+        self.owner("connect")       # again, without taking away what it has
+        self.owner("add", "Plan: 2 shipments", "--label", "plan")
+        memory = Memory(self.file)
+        self.addCleanup(memory.close)
+        self.assertIn("Plan", memory.session("claude").find("shipments")[0].text)
+
+    @needs_mcp
+    def test_two_assistants_over_mcp(self):
         self.owner("init")
         self.owner("allow", "agent", "supplier")
         self.owner("allow", "scheduler")
         fee = self.number(self.owner("add", "The fee is 4 dollars per order", "--label", "supplier"))
 
-        def client(who):
-            return Client(stdio_client(StdioServerParameters(
-                command=sys.executable, args=["-m", "agent_memory", self.file, "serve", who],
-                cwd=str(HOME))))
-
         async def talk():
             async def call(c, name, **arguments):
                 return (await c.call_tool(name, arguments)).content[0].text
 
-            async with client("agent") as agent, client("scheduler") as scheduler:
+            async with self.client("agent") as agent, self.client("scheduler") as scheduler:
                 tools = (await agent.list_tools()).tools
                 self.assertEqual([t.name for t in tools], ["find", "open", "add", "withdraw"])
                 self.assertIn("Nothing in it is ever edited", agent.instructions)
