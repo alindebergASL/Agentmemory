@@ -496,13 +496,13 @@ class Session:
         return found
 
     def add(self, text, replaces=(), dated=None, draft=False, uses=None):
-        """Save an entry. It rests on what it replaces and on everything this job opened, and
-        keeps the limits of both. A change its writer had not read puts it on hold. The same
+        """Save an entry. It rests on what it replaces and on everything this job opened or
+        saved, and keeps their limits. If the writer lists what the text is based on, `uses`
+        stands in for that everything. A change its writer had not read puts it on hold. The same
         words again are the same save, unless they replace the first: that is a second look.
 
-        For the program running the assistant: `draft` marks work to hand over. It also rests
-        on every fact the job saved, and doing it again puts no other work on hold. `uses` is
-        the writer's own list of the entries the text is based on, in place of all of them."""
+        For the program running the assistant: `draft` marks work to hand over. What else the job
+        saves does not rest on it, and doing it again puts no other work on hold."""
         return self._add(text, replaces, dated, None, draft, uses)
 
     def _add(self, text, replaces, dated, labels, draft=False, uses=None):
@@ -527,7 +527,7 @@ class Session:
             again = copy is not None and set(olds) <= set(m._links(copy, "replaces", up=True))
             if uses is not None:
                 uses = {m._find_id(self.who, n) for n in uses}
-            sources, unlisted, unread = self._sources(olds, draft, uses, copy if again else None)
+            sources, unlisted, unread = self._sources(olds, uses, copy if again else None)
             new = (not again or bool(m._links(copy, "withdraws", up=False))
                    or not self._covers(copy, sources, olds, labels, draft))
             i = self._put(text, dated) if new else copy
@@ -567,7 +567,7 @@ class Session:
         self._read.add(i)
         return saved
 
-    def _sources(self, olds, draft, uses, copy):
+    def _sources(self, olds, uses, copy):
         """What an entry saved now rests on, what its writer had read but did not list, and the
         changes among them that it may not have read when it wrote this. In place of such a change
         stands what it changed, so the change puts the entry on hold."""
@@ -575,9 +575,7 @@ class Session:
         if self.who == OWNER:
             return set(), set(), set()
         opened = set(self._opened())
-        # Without draft marks to go by, anything may be work based on the facts the job saved.
-        known = (opened if self._before is None else self._before) | self._own(
-            draft or not self._in_order)
+        known = (opened if self._before is None else self._before) | self._own()
         listed = {*olds, *(known if uses is None else uses)}
         if self._in_order:
             read = self._read
@@ -615,15 +613,12 @@ class Session:
         sources = settle(listed)
         return sources, settle(known) - sources, unread
 
-    def _own(self, draft):
-        """What this job knows without opening it: the changes it made and, for a draft, the
-        facts it saved. Other entries do not rest on those, or facts saved one after another
-        would all rest on each other."""
+    def _own(self):
+        """What this job knows without opening it: the facts it saved and the changes it made."""
         return set(self.memory._ids(
             """select id from entry e where author = :who and job = :job
-                 and not exists(select 1 from draft where entry = e.id) and (:draft or
-                 exists(select 1 from link where child = e.id and kind != 'rests_on'))""",
-            {"who": self.who, "job": self.job, "draft": draft}))
+                 and not exists(select 1 from draft where entry = e.id)""",
+            {"who": self.who, "job": self.job}))
 
     def _opened(self):
         return self.memory._ids("select entry from opened where who = ? and job = ?",
@@ -709,6 +704,17 @@ class Session:
         with self.memory._tx():
             return self._changed(self.memory._unseen_changes(self.memory._find_id(self.who, number)))
 
+    def unlisted_changes(self, number):
+        """The same for what its writer, or the writer of anything under it, had read and did not
+        list as used. These stop nothing."""
+        m, changes = self.memory, {}
+        with m._tx():
+            i = m._find_id(self.who, number)
+            known = lambda n: {*m._links(n, "rests_on", up=True), *m._aside(n, "unlisted")}
+            for n in m._reach([i], "rests_on", up=True):
+                changes.update(m._changes_to(known(n), n))
+            return self._changed({c: s for c, s in changes.items() if c not in known(i)})
+
     @contextmanager
     def release(self, number, to=(), warn=None):
         """For the program running the assistant: check a piece of work as it goes out.
@@ -717,8 +723,7 @@ class Session:
                 publish(text)
 
         Refuses unless the entry is current and this caller, and everyone in `to`, may
-        still see it. `warn(was, now)` is called for each change to something the writer had read
-        and did not list as used, which stops nothing. Nothing in the log can change until the
+        still see it. `warn(was, now)` is called for each of `unlisted_changes`. Nothing in the log can change until the
         block ends, so keep it short.
         Until then, anything else that uses this Memory from the same thread is refused,
         other tasks on its event loop included; other threads and programs wait.
@@ -733,8 +738,7 @@ class Session:
                 if not m._sees(other, i):
                     raise NotAllowed(f"{other} may not see #{number}.")
             if warn:
-                known = {*m._links(i, "rests_on", up=True), *m._aside(i, "unlisted")}
-                for was, now in self._changed(m._changes_to(known, i)):
+                for was, now in self.unlisted_changes(number):
                     warn(was, now)
             m._releasing = True
             try:

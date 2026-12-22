@@ -244,13 +244,14 @@ class Change(Case):
             self.owner.add("The meeting is on Friday", [thursday])
             self.assertEqual(self.state(agenda), "on hold")
 
-    def test_a_draft_rests_on_every_fact_its_job_saved_but_facts_do_not(self):
+    def test_an_entry_rests_on_every_fact_its_job_saved_unless_it_lists_its_own(self):
         s = self.m.session("agent")
         fee = s.add("Fee is 4").number
-        lunch = s.add("Lunch is on Friday").number
+        lunch = s.add("Lunch is on Friday", uses=[]).number
+        cost = s.add("Goods and freight come to 104").number
         quote = s.add("Quote uses 4", draft=True).number
         self.owner.add("Fee is 6", [fee])
-        self.assertEqual([self.state(lunch), self.state(quote)], ["current", "on hold"])
+        self.assertEqual([self.state(n) for n in (lunch, cost, quote)], ["current", "on hold", "on hold"])
 
     def test_an_own_change_passes_on_its_limits(self):
         a = self.mail("Fee is 4", "supplier")
@@ -441,8 +442,8 @@ class Change(Case):
     def test_a_correction_in_words_already_read_still_holds_the_work(self):
         s = self.m.session("mail")
         tuesday = s.add("The meeting is on Tuesday").number
-        thursday = s.add("The meeting is on Thursday").number
-        lunch = s.add("Lunch is on Friday").number
+        thursday = s.add("The meeting is on Thursday", uses=[]).number
+        lunch = s.add("Lunch is on Friday", uses=[]).number
         agenda = self.write("Agenda for Tuesday", tuesday, thursday)
         other = self.write("Order lunch for Friday", lunch)
         right = s.add("The meeting is on Thursday", [tuesday])

@@ -66,8 +66,8 @@ run(session, "find", {"words": "shipments"})   # the text to hand back to the mo
 | Limits travel | Whatever a job writes inherits the labels of everything it opened or found, and of what it replaces. Neighbours, suggestions and held work are listed without their words when showing them would add a limit. The owner can `widen` one entry. |
 | Holds | When a source is replaced or withdrawn, everything resting on it is on hold, however far down. A hold clears when someone opens the change and then writes a version that replaces the held one. Replacing a held entry, or opening it and copying it, does not clear it unless the change was read before the new version was written. A job knows the changes it saved itself. |
 | Saving again | The same words from the same job are taken as the same save, sent twice: they give back the first entry, on hold or not. To say after a second look that they still stand, save them as replacing the first. |
-| Drafts | A program can mark an entry as a draft with `session.add(text, draft=True)`. It also rests on every fact its job saved. A newer draft in its place is not a new fact, so it puts nothing else on hold, unless it has a limit the older one did not. A changed fact under it still does, and so does anything but a draft that replaces it. |
-| Listed facts | `uses=[...]` names the entries a draft relies on. Then only those, and what it replaces, can put it on hold. `release(number, warn=...)` reports a change to anything else its writer had read, and stops nothing. Without a list, everything opened or saved in the job counts. |
+| Drafts | A program can mark an entry as a draft with `session.add(text, draft=True)`. A newer draft in its place is not a new fact, so it puts nothing else on hold, unless it has a limit the older one did not. A changed fact under it still does, and so does anything but a draft that replaces it. |
+| Listed facts | `uses=[...]` names the entries a draft or note is based on. Then only those, and what it replaces, can put it on hold. `unlisted_changes(number)` gives the changes to anything else its writer had read, and so does `release(number, warn=...)`. They stop nothing. Without a list, everything opened or saved in the job counts. |
 | The owner's word | No assistant can write as the owner, or replace or withdraw an owner entry. |
 | History | The database refuses edits and deletes. An entry's links never change either: saving the same text again with something new to say makes a new entry that replaces the first. `open` shows the owner what an entry said, who wrote it and what replaced it. |
 | Erasing | `erase` first lists everything that rests on the entry or repeats its words, and does nothing until each is put under `--also` or `--keep`. The words then leave the database file. A job that opened or wrote the entry can save nothing more. |
@@ -116,8 +116,6 @@ use the same `Memory` are refused.
   or three if the first only gave back an earlier entry. From Python, ask for the same with
   `session(..., in_order=False)`. There, a change the job made itself counts once the job has opened it, so
   an old text that arrives after that still slips through.
-- Without the draft mark, an entry rests on the changes its job made but not on other facts it saved
-  without opening them. With Claude connected as above, it rests on those too.
 - A mistake put right in one draft, with no fact saved about it, does not put work that copied it on hold.
 - The four commands do not mark drafts, so with Claude connected as above every entry counts as a fact.
 - A new entry that matters to finished work but replaces nothing does not put that work on hold.
