@@ -85,6 +85,8 @@ def _add(session, text, replaces=()):
     reply = f"Saved as #{added.number}." if added.new else f"Already saved as #{added.number}."
     if added.state == "on hold":
         reply += f"\nBut {added.why}." + _recheck(added.number)
+    elif added.state != "current":
+        reply += f"\nBut it was since {added.state} {added.why}."
     reply += on_hold(added.held)
     if added.closest:
         reply += ("\nClosest entries. If this replaces one, add the same text again with its"

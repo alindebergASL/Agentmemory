@@ -222,14 +222,15 @@ class Change(Case):
             again = s.add("Quote uses 4", draft=draft)
             self.assertEqual((again.new, again.state), (True, "current"))
 
-    def test_an_old_save_sent_again_stays_on_hold_after_it_was_replaced(self):
+    def test_an_old_save_sent_again_after_it_was_replaced_gives_back_the_old_one(self):
         a = self.mail("Fee is 4")
         s = self.m.session("agent")
         s.open(a)
         first = s.add("Quote uses 4", draft=True).number
         s.add("Fee is 5", [a])
         s.add("Quote uses 5", [first], draft=True)
-        self.assertEqual(s.add("Quote uses 4", draft=True).state, "on hold")
+        again = s.add("Quote uses 4", draft=True)
+        self.assertEqual((again.new, again.number, again.state), (False, first, "replaced"))
 
     def test_a_job_need_not_open_what_it_saved(self):
         for draft in (False, True):
