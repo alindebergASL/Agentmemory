@@ -59,6 +59,12 @@ class Programs(unittest.TestCase):
                 Memory(self.file, create=True)
         self.assertFalse(Path(self.file).exists())
 
+    def test_starting_one_memory_from_many_programs_at_once(self):
+        for _ in range(3):
+            with ThreadPoolExecutor(6) as pool:
+                list(pool.map(lambda _: self.owner("init"), range(6)))
+            self.file += "x"
+
     def test_many_programs_writing_at_once_lose_nothing(self):
         self.owner("init")
         with ThreadPoolExecutor(8) as pool:

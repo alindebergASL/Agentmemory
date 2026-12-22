@@ -442,6 +442,7 @@ class Tools(Case):
                                 ("nope", {}), ("add", {"text": " "}), ("add", {"text": "a\0b"}),
                                 ("add", {"text": "\ud800"}), ("add", {"text": "x" * 50_001}),
                                 ("add", {"text": "x", "replaces": [None]}), ("add", {"text": 5}),
+                                ("add", {"text": "x", "replaces": "4592230"}),
                                 ("add", {"text": ["x"]}), ("add", {"text": {"a": 1}})):
             with self.subTest(name=name, arguments=str(arguments)[:40]):
                 self.assertTrue(run(s, name, arguments).startswith("Not done."))

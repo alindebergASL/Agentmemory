@@ -9,6 +9,7 @@ import re
 import secrets
 import sqlite3
 import threading
+import time
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
@@ -123,6 +124,15 @@ def _name(value):
     return value
 
 
+def _statements(script):
+    whole = ""
+    for line in script.splitlines(keepends=True):
+        whole += line
+        if sqlite3.complete_statement(whole):
+            yield whole
+            whole = ""
+
+
 def _plain(text):
     if not isinstance(text, str):
         raise ValueError("The text has to be plain text.")
@@ -168,11 +178,24 @@ class Memory:
             raise ValueError(f"{path} belongs to another program.")
         # secure_delete makes erasing overwrite the words on disk. recursive_triggers
         # stops "insert or replace" from slipping past the triggers above.
-        for pragma in ("journal_mode=wal", "secure_delete=on", "recursive_triggers=on"):
+        for pragma in ("secure_delete=on", "recursive_triggers=on"):
             self.db.execute(f"pragma {pragma}").fetchall()
-        self.db.executescript(SCHEMA)
-        if not self.db.execute("select 1 from words_config where k = 'secure-delete'").fetchone():
-            self.db.execute("insert into words(words, rank) values('secure-delete', 1)")
+        self._share()
+        with self._tx():        # all of it or none, so that no one meets half a memory
+            for statement in _statements(SCHEMA):
+                self.db.execute(statement)
+            if not self.db.execute("select 1 from words_config where k = 'secure-delete'").fetchone():
+                self.db.execute("insert into words(words, rank) values('secure-delete', 1)")
+
+    def _share(self):
+        """Let others read while one writes. SQLite does not wait its turn for this switch."""
+        for wait in (0.05, 0.1, 0.2, 0.5, 1, 2, 5, None):
+            try:
+                return self.db.execute("pragma journal_mode=wal").fetchall()
+            except sqlite3.OperationalError:
+                if wait is None:
+                    raise
+                time.sleep(wait)
 
     def close(self):
         self.db.close()

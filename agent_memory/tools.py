@@ -79,6 +79,8 @@ def _open(session, number):
 
 
 def _add(session, text, replaces=()):
+    if isinstance(replaces, str):       # or it would be read one digit at a time
+        raise ValueError("replaces has to be a list of entry numbers.")
     added = session.add(text, [int(n) for n in replaces or ()])
     reply = f"Saved as #{added.number}." if added.new else f"Already saved as #{added.number}."
     if added.state == "on hold":
