@@ -659,12 +659,15 @@ class NotCaught(Story):
         self.goes_out(claude.add("Agenda for Tuesday").number)
 
     def test_a_new_fact_saved_after_the_draft_in_the_same_reply(self):
-        with self.writer.reply():
-            draft = self.draft("Menu for 12")
-            lunch = self.writer.add("Lunch is at 12").number
-        self.fact("Lunch is at 1", [lunch])
-        self.goes_out(draft)
-        self.assertEqual(self.owner.unlisted_changes(draft), [])
+        for uses in (None, []):
+            with self.subTest(uses=uses):
+                writer = self.connect("no-list" if uses is None else "list")
+                with writer.reply():
+                    draft = writer.add("Menu for 12", draft=True, uses=uses).number
+                    lunch = writer.add("Lunch is at 12").number
+                self.fact("Lunch is at 1", [lunch])
+                self.goes_out(draft)
+                self.assertEqual(self.owner.unlisted_changes(draft), [])
 
     def test_a_fact_another_jobs_note_left_out_and_the_drafts_reply_changes_first(self):
         dock = self.fact("Pallets leave dock 2")
