@@ -93,7 +93,8 @@ class Programs(unittest.TestCase):
         fee = self.number(self.owner("add", "The fee is 4 dollars per order"))
 
         async def talk():
-            async with self.client("claude") as c:
+            # As if Claude Code had started it: what a call says still comes first.
+            async with self.client("claude", CLAUDE_CODE_SESSION_ID="a") as c:
                 async def call(chat, name, **arguments):
                     meta = {"com.anthropic/session": chat} if chat else None
                     return (await c.call_tool(name, arguments, meta=meta)).content[0].text
@@ -123,7 +124,9 @@ class Programs(unittest.TestCase):
         async def talk():
             async with Client(build(memory, "claude")) as c:
                 async def find():
-                    return (await c.call_tool("find", {"words": "fee"})).content[0].text
+                    reply = await c.call_tool("find", {"words": "fee"})
+                    self.assertTrue(reply.is_error)
+                    return reply.content[0].text
                 blocker.execute("begin immediate")
                 busy = await find()
                 blocker.execute("rollback")
@@ -148,7 +151,7 @@ class Programs(unittest.TestCase):
         self.assertIn("no folder", self.owner("init", ok=False))
 
     @needs_mcp
-    def test_a_resumed_claude_code_session_keeps_its_links(self):
+    def test_a_claude_code_session_resumed_by_id_keeps_its_links(self):
         self.owner("init")
         self.owner("allow", "claude")
         fee = self.number(self.owner("add", "The fee is 4 dollars per order"))

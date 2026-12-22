@@ -28,6 +28,7 @@ create table if not exists link(       -- the child is always the newer entry
   kind text not null check(kind in ('rests_on', 'replaces', 'withdraws')),
   primary key(child, parent, kind), check(child > parent)) without rowid;
 create index if not exists link_parent on link(parent, kind);
+create index if not exists entry_job on entry(author, job);
 create table if not exists access(who text primary key, labels text not null);
 create table if not exists opened(who text, job text, entry integer,
   primary key(who, job, entry)) without rowid;
@@ -107,7 +108,7 @@ class Held:
 @dataclass(frozen=True)
 class Added:
     number: int
-    new: bool             # False when the same text was already saved in this job
+    new: bool             # False when this job had already saved exactly this
     state: str            # on hold already if a source changed while the work was under way
     why: str
     held: Held
@@ -166,6 +167,7 @@ class Memory:
                 raise ValueError(f"There is no folder {folder}.")
             os.close(os.open(path, os.O_CREAT | os.O_RDWR, 0o600))
         self._lock, self._depth, self._memo = threading.RLock(), 0, {}
+        self._releasing = False
         self.db = sqlite3.connect(path, isolation_level=None, timeout=30, check_same_thread=False)
         try:
             tables = {r[0] for r in self.db.execute("select name from sqlite_master")}
@@ -227,6 +229,8 @@ class Memory:
     @contextmanager
     def _tx(self):
         with self._lock:
+            if self._releasing:     # the same thread, such as another task on one event loop
+                raise NotAllowed("Something is being released. Finish that first.")
             step = self._depth
             self.db.execute(f"savepoint s{step}" if step else "begin immediate")
             self._depth += 1
@@ -242,7 +246,8 @@ class Memory:
                 self._memo.clear()
 
     def _ids(self, sql, *args):
-        return [r[0] for r in self.db.execute(sql, args)]
+        named = len(args) == 1 and isinstance(args[0], dict)
+        return [r[0] for r in self.db.execute(sql, args[0] if named else args)]
 
     def _may(self, who):
         """The labels this caller has now, or None for the owner, who sees everything."""
@@ -443,27 +448,34 @@ class Session:
                                      " Tell them what changed and ask them to.")
                 if e.state in ("withdrawal", "withdrawn", "erased"):
                     raise NotAllowed(f"#{e.number} cannot be replaced. Its state is: {e.state}.")
-            sources = {*self._opened(), *olds} if self.who != OWNER else set()
-            i, new = self._already(text, sources), False
+            copy = self._copy(text)
             for old in olds:
-                ends = m._replaced_by(old, apart_from=i)
+                ends = m._replaced_by(old, apart_from=copy)
                 if ends and all(m._sees(self.who, n) for n in ends):
                     e = m._entry(self.who, old, card=True)
                     raise NotAllowed(f"#{e.number} is already replaced {e.why}. Replace that instead.")
             if labels is None:
                 labels = self._writable(self._limits().union(*map(m._labels, olds)))
-            if i is None:
-                i, new = self._put(text, dated), True
-            m.db.executemany("insert or ignore into limits(entry, label) values(?, ?)",
-                             [(i, label) for label in labels])
-            m.db.executemany("insert or ignore into link values(?, ?, 'rests_on')",
-                             [(i, s) for s in sources - {i}])
-            m.db.executemany("insert or ignore into link values(?, ?, 'replaces')",
-                             [(i, old) for old in olds if old != i])
-            m._memo.clear()
+            sources = {*self._opened(), *olds} if self.who != OWNER else set()
+            new = copy is None or not self._covers(copy, sources, olds, labels)
+            i = self._put(text, dated) if new else copy
+            asked = bool(olds)
+            if new:
+                # What is saved never changes, not even its links or limits: others may have
+                # read it already. So saying more about a copy means taking its place.
+                if copy is not None:
+                    olds, sources = list({*olds, copy}), sources | {copy}
+                    labels = labels | m._labels(copy)
+                m.db.executemany("insert into limits(entry, label) values(?, ?)",
+                                 [(i, label) for label in labels])
+                m.db.executemany("insert into link values(?, ?, 'rests_on')",
+                                 [(i, s) for s in sources])
+                m.db.executemany("insert into link values(?, ?, 'replaces')",
+                                 [(i, old) for old in olds])
+                m._memo.clear()
             held = self._now_held(m._reach(olds, "rests_on", up=False) - {i, *olds})
             closest = []
-            if new and not olds:
+            if new and not asked:
                 near = [n for n in m._search(self.who, text, 16)
                         if n != i and not m._replaced_by(n)]
                 closest = self._mention(near[:5])
@@ -474,21 +486,35 @@ class Session:
         return self.memory._ids("select entry from opened where who = ? and job = ?",
                                 self.who, self.job)
 
-    def _already(self, text, sources):
-        """Adding the same text again in one job adds to its links; it is not stored twice.
-        If it now rests on something newer than itself, it does have to be a new entry."""
+    def _copy(self, text):
+        """The entry in which this job saved the same text before, if it still stands."""
         if self.who == OWNER:
             return None
         for i in self.memory._ids("select id from entry where author = ? and job = ? and body = ?"
                                   " and erased is null order by id desc limit 1",
                                   self.who, self.job, text):
-            if (all(s <= i for s in sources) and self.memory._sees(self.who, i)
-                    and self.memory._state(self.who, i)[0] == "current"):
+            if (self.memory._sees(self.who, i)
+                    and self.memory._state(self.who, i)[0] in ("current", "on hold")):
                 return i
         return None
 
+    def _covers(self, i, sources, olds, labels):
+        """Whether an entry already has all of these, as when a save is simply repeated."""
+        links = self.memory._links
+        had = self.memory._ids("select label from limits where entry = ?", i)  # widened or not
+        return (sources <= {i, *links(i, "rests_on", up=True)}
+                and set(olds) <= {i, *links(i, "replaces", up=True)} and labels <= set(had))
+
     def _writable(self, labels):
+        """Check that this job may still save, under these labels."""
         may = self.memory._may(self.who)
+        if self.who != OWNER and self.memory._ids(
+                """select 1 from entry where author = :who and job = :job and erased is not null
+                   union all select 1 from opened o join entry e on e.id = o.entry
+                   where o.who = :who and o.job = :job and e.erased is not null limit 1""",
+                {"who": self.who, "job": self.job}):
+            raise NotAllowed("This job knows something that has since been erased, "
+                             "so nothing more can be saved from it. Start a new job.")
         if may is not None and not labels <= may:
             raise NotAllowed("This job has read something you may no longer see, "
                              "so nothing more can be saved from it. Start a new job.")
@@ -537,6 +563,8 @@ class Session:
 
         Refuses unless the entry is current and this caller, and everyone in `to`, may
         still see it. Nothing in the log can change until the block ends, so keep it short.
+        Until then, anything else that uses this Memory from the same thread is refused,
+        other tasks on its event loop included; other threads and programs wait.
         """
         m = self.memory
         with m._tx():
@@ -547,7 +575,11 @@ class Session:
             for other in to:
                 if not m._sees(other, i):
                     raise NotAllowed(f"{other} may not see #{number}.")
-            yield e.text
+            m._releasing = True
+            try:
+                yield e.text
+            finally:
+                m._releasing = False
 
 
 class Owner(Session):
@@ -604,6 +636,9 @@ class Owner(Session):
         m = self.memory
         if m._depth:
             raise NotAllowed("erasing cannot be part of another step")
+        if both := set((number, *also)) & set(keep):
+            raise ValueError("Nothing was erased. Listed both to erase and to keep: "
+                             + ", ".join(f"#{n}" for n in sorted(both)))
         with m._tx():
             targets = {m._find_id(OWNER, n) for n in (number, *also)}
             decided = targets | {m._find_id(OWNER, n) for n in keep}

@@ -66,13 +66,15 @@ run(session, "find", {"words": "shipments"})   # the text to hand back to the mo
 | Limits travel | Whatever a job writes inherits the labels of everything it opened or found, and of what it replaces. Neighbours, suggestions and held work are listed without their words when showing them would add a limit. The owner can `widen` one entry. |
 | Holds | When a source is replaced or withdrawn, everything resting on it is on hold, however far down. A hold clears when someone opens the change and then writes a version that replaces the held one. Replacing a held entry, or opening it and copying it, does not clear it unless the change was opened too. |
 | The owner's word | No assistant can write as the owner, or replace or withdraw an owner entry. |
-| History | The database refuses edits and deletes. `open` shows the owner what an entry said, who wrote it and what replaced it. |
-| Erasing | `erase` first lists everything that rests on the entry or repeats its words, and does nothing until each is put under `--also` or `--keep`. The words then leave the database file. |
+| History | The database refuses edits and deletes. An entry's links never change either: saving the same text again with something new to say makes a new entry that replaces the first. `open` shows the owner what an entry said, who wrote it and what replaced it. |
+| Erasing | `erase` first lists everything that rests on the entry or repeats its words, and does nothing until each is put under `--also` or `--keep`. The words then leave the database file. A job that opened or wrote the entry can save nothing more. |
 
 Cards from `find` never show a whole entry, because only opening one records that work rests on it.
 
 Programs that act on an entry should do it inside `session.release(number, to=[...])`. That checks
 again that it is current and that the readers may see it, and nothing can change until it finishes.
+Keep the block short and put no `await` in it: until it ends, other tasks on the same event loop that
+use the same `Memory` are refused.
 
 ## Limits
 
@@ -83,13 +85,15 @@ again that it is current and that the readers may see it, and nothing can change
 - Claude Code can run shell commands, so connected as above it could go around the rules. That is
   fine for trying it out with nothing private in it, not for keeping one assistant's work from another.
 - The code knows what an assistant was shown *in this job*, so each conversation is its own job. Do
-  not carry text between them outside the memory. The server recognises a Claude Code session, also
-  when it is resumed, and any app that sends Claude's conversation id (`com.anthropic/session`) with
-  each call. With other apps, one run of the server is one job: chats that share it share links and
+  not carry text between them outside the memory. The server recognises any app that sends Claude's
+  conversation id (`com.anthropic/session`) with each call, and a Claude Code session by the id it
+  starts with. With other apps, one run of the server is one job: chats that share it share links and
   limits, so more goes on hold than should, and a restart in mid-conversation loses them. If you start
   the server yourself, `--job` names the conversation.
-- Forking a Claude Code session, or `/clear`, does not split or carry over the job exactly: a fork
-  starts without the links of the original, and `/clear` may keep the old ones.
+- **Go back to a Claude Code conversation with `claude --resume` and its id.** `claude --continue`, and
+  choosing from the list, can bring the conversation back under a new id. Claude then still knows what
+  it read, but what it saves loses those links and limits. Forking does the same, and `/clear` may keep
+  the old ones.
 - Anything added with the owner's command line counts as the owner's word, instructions included. Give
   email and other people's text to an assistant's session, such as one named `mail`, instead.
 - Work based only on a card inherits its limits but does not go on hold with it. That includes words
@@ -106,7 +110,7 @@ again that it is current and that the readers may see it, and nothing can change
   whole unbroken run counts as one word. Its ranking counts hidden entries too, so the order of results
   can hint that a word appears in one. It never shows which entry or what it says.
 - Erasing finds repeated wording and recorded links, not a loose retelling elsewhere. It does not
-  reach backups or copies of the file.
+  reach backups or copies of the file, or stop a job that saw only the card of the erased entry.
 
 ## Before hosting it online
 

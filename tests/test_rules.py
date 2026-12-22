@@ -1,4 +1,5 @@
 """The rules, one at a time. Made-up data, no model, no network."""
+import asyncio
 import sqlite3
 import tempfile
 import threading
@@ -258,23 +259,63 @@ class Change(Case):
         with self.assertRaisesRegex(NotAllowed, str(b)):
             self.mail("Fee is 6", replaces=[a])
 
-    def test_same_text_again_marks_the_replacement_without_a_second_copy(self):
+    def test_same_text_again_can_say_what_it_replaces(self):
         a = self.mail("The fee is 4 per order")
         s = self.m.session("agent")
         first = s.add("The fee is 5 per order")
         self.assertEqual([e.number for e in first.closest], [a])
         again = s.add("The fee is 5 per order", [a])
-        self.assertEqual((again.number, again.new), (first.number, False))
-        self.assertEqual(self.state(a), "replaced")
+        self.assertEqual([self.state(n) for n in (a, first.number, again.number)],
+                         ["replaced", "replaced", "current"])
+        retry = s.add("The fee is 5 per order", [a])
+        self.assertEqual((retry.number, retry.new), (again.number, False))
+
+    def test_a_correction_in_words_already_read_still_holds_the_work(self):
+        s = self.m.session("mail")
+        tuesday = s.add("The meeting is on Tuesday").number
+        thursday = s.add("The meeting is on Thursday").number
+        lunch = s.add("Lunch is on Friday").number
+        agenda = self.write("Agenda for Tuesday", tuesday, thursday)
+        other = self.write("Order lunch for Friday", lunch)
+        right = s.add("The meeting is on Thursday", [tuesday])
+        self.assertEqual([e.number for e in right.held.entries], [agenda])
+        self.assertEqual((self.state(agenda), self.state(other)), ("on hold", "current"))
+        fixed = self.write("Agenda for Thursday", right.number, replaces=[agenda])
+        self.assertEqual(self.state(fixed), "current")
+
+    def test_a_limit_added_by_saving_again_reaches_those_who_read_it_before(self):
+        private = self.mail("North pays us 9", "supplier")
+        s = self.m.session("mail")
+        first = s.add("Use North").number
+        reader = self.m.session("agent")
+        reader.open(first)
+        s.open(private)
+        again = s.add("Use North")
+        self.assertEqual(self.owner.open(first)[0].labels, ())
+        self.assertEqual(self.owner.open(again.number)[0].labels, ("supplier",))
+        order = reader.add("Order from North").number
+        with self.assertRaisesRegex(NotAllowed, "on hold"):
+            with reader.release(order, to=["scheduler"]):
+                pass
+
+    def test_repeating_a_held_save_does_not_store_it_twice(self):
+        a = self.mail("Fee is 4")
+        s = self.m.session("agent")
+        s.open(a)
+        b = self.mail("Fee is 5", replaces=[a])
+        first, second = s.add("Quote at 4"), s.add("Quote at 4")
+        self.assertEqual((second.number, second.new, second.state), (first.number, False, "on hold"))
+        s.open(b)
+        third = s.add("Quote at 4")
+        self.assertEqual((third.new, third.state, self.state(first.number)), (True, "current", "replaced"))
 
     def test_same_text_again_rests_on_what_was_opened_since(self):
         older = self.mail("South charges 103", "supplier")
         s = self.m.session("agent")
         first = s.add("South is best").number
         s.open(older)
-        self.assertEqual(s.add("South is best").number, first)
-        entry = self.owner.open(first)[0]
-        self.assertEqual((entry.rests_on, entry.labels), ((older,), ("supplier",)))
+        entry = self.owner.open(s.add("South is best").number)[0]
+        self.assertEqual((set(entry.rests_on), entry.labels), ({older, first}, ("supplier",)))
         newer = self.mail("North charges 110")
         s.open(newer)
         second = s.add("South is best")
@@ -295,6 +336,29 @@ class Change(Case):
 
 
 class Release(Case):
+    def test_nothing_changes_while_a_task_on_the_same_loop_is_releasing(self):
+        fee = self.owner.add("Fee is 4").number
+        s = self.m.session("agent")
+        s.open(fee)
+        draft = s.add("Quote at 4").number
+
+        async def publish():
+            with s.release(draft):
+                await asyncio.sleep(0.01)
+                return self.m._state("owner", self.m._ids(
+                    "select id from entry where number = ?", draft)[0])[0]
+
+        async def correct():
+            with self.assertRaisesRegex(NotAllowed, "being released"):
+                self.owner.add("Fee is 5", [fee])
+
+        async def both():
+            return await asyncio.gather(publish(), correct())
+
+        self.assertEqual(asyncio.run(both())[0], "current")
+        self.owner.add("Fee is 5", [fee])
+        self.assertEqual(self.state(draft), "on hold")
+
     def test_only_current_work_goes_out_and_only_to_those_who_may_see_it(self):
         a = self.mail("Fee is 4", "supplier")
         s = self.m.session("agent")
@@ -429,6 +493,28 @@ class Erase(unittest.TestCase):
         self.assertFalse(self.on_disk("xylotom") or self.on_disk("secretphras"))
         self.assertEqual(self.owner.open(numbers[5])[0].state, "current")
         self.m.db.execute("insert into words(words, rank) values('integrity-check', 1)")
+
+
+class AfterErasing(Case):
+    def test_a_job_that_knew_the_words_can_save_nothing_more(self):
+        fact, own = self.mail("The discount is twelve percent"), self.m.session("agent", "wrote")
+        note = own.add("Gamma ray note").number
+        self.m.session("agent", "read").open(fact)
+        kept = self.write("We pay less there", fact)
+        self.owner.erase(fact, keep=[kept])
+        self.owner.erase(note)
+        for job in ("read", "wrote"):
+            with self.assertRaisesRegex(NotAllowed, "erased"):
+                self.m.session("agent", job).add("We get 12% off")
+        self.assertEqual(self.state(self.write("Something else", kept)), "current")
+
+    def test_an_entry_cannot_be_both_erased_and_kept(self):
+        a = self.mail("Alpha beta gamma delta epsilon")
+        b = self.mail("Alpha beta gamma delta epsilon again")
+        for number, also, keep in ((a, [b], [b]), (a, [], [a, b])):
+            with self.assertRaisesRegex(ValueError, "both"):
+                self.owner.erase(number, also, keep)
+        self.assertEqual((self.state(a), self.state(b)), ("current", "current"))
 
 
 class Tools(Case):

@@ -109,18 +109,17 @@ class RandomHistories(unittest.TestCase):
                 n, sources = added.number, opened | set(olds)
                 labels = carried.union(*(plain.labels[old] for old in olds))
                 same = [w for t, w in written if t == text][-1:]
-                keep = same and plain.state(same[0]) == "current" and all(
-                    plain.order.index(x) <= plain.order.index(same[0]) for x in sources)
+                copy = {w for w in same if plain.sees(who, w)
+                        and plain.state(w) in ("current", "on hold")}
+                keep = any(sources <= plain.sources[c] | {c} and labels <= plain.labels[c]
+                           and all(old == c or c in plain.replaced[old] for old in olds) for c in copy)
                 self.assertEqual(added.new, not keep)
                 if keep:
-                    self.assertEqual(n, same[0])
-                    plain.labels[n] |= labels
-                    plain.sources[n] |= sources - {n}
+                    self.assertEqual({n}, copy)
                 else:
-                    plain.put(n, who, labels, sources)
+                    plain.put(n, who, labels.union(*(plain.labels[c] for c in copy)), sources | copy)
                     written.append((text, n))
-                for old in olds:
-                    if old != n and n not in plain.replaced[old]:
+                    for old in {*olds, *copy}:
                         plain.replaced[old].append(n)
                 self.assertEqual(added.state, plain.state(n))
                 self.unasked((*added.closest, *added.held.entries), plain, carried)

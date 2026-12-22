@@ -18,22 +18,22 @@ READS = {"find", "open"}
 
 def build(memory, who, job=None, labels=()):
     """Each conversation is its own job. Which one a call belongs to is, in this order:
-    the job named here, the Claude Code session that started this server, the conversation
-    that Claude's apps name in the call, or else this run of the server."""
+    the job named here, the conversation that Claude's apps name in the call, the Claude Code
+    session that started this server, or else this run of the server."""
     code = os.environ.get("CLAUDE_CODE_SESSION_ID")
-    fixed = job or (code and _job(code))
-    unnamed = secrets.token_hex(8)
-    memory.session(who, fixed or unnamed, labels)      # fail now, not at the first call
+    usual = job or (_job(code) if code else secrets.token_hex(8))
+    memory.session(who, usual, labels)      # fail now, not at the first call
 
     async def list_tools(ctx, params):
         return types.ListToolsResult(tools=[_described(tool) for tool in TOOLS])
 
     async def call_tool(ctx, params):
         chat = (ctx.meta or {}).get("com.anthropic/session")
-        session = lambda: memory.session(who, fixed or (_job(chat) if chat else unnamed), labels)
+        session = lambda: memory.session(who, _job(chat) if chat and not job else usual, labels)
         # In a thread, so that waiting for another program does not stop the server.
         text = await anyio.to_thread.run_sync(run, session, params.name, params.arguments or {})
-        return types.CallToolResult(content=[types.TextContent(type="text", text=text)])
+        return types.CallToolResult(content=[types.TextContent(type="text", text=text)],
+                                    is_error=text.startswith("Not done."))
 
     return Server("agent-memory", instructions=INSTRUCTIONS,
                   on_list_tools=list_tools, on_call_tool=call_tool)

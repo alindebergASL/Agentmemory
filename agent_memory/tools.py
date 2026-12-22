@@ -88,7 +88,7 @@ def _add(session, text, replaces=()):
     reply += on_hold(added.held)
     if added.closest:
         reply += ("\nClosest entries. If this replaces one, add the same text again with its"
-                  " number; it is not stored twice.\n" + _cards(added.closest))
+                  " number.\n" + _cards(added.closest))
     return reply
 
 
