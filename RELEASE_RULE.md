@@ -1,49 +1,58 @@
 # When a draft may go out
 
-**A draft may go out only if nothing behind it has changed without its writer seeing the change, and
-everyone who will get it is allowed to see what is behind it. If memory cannot tell, the draft waits.**
+**A draft may go out only if its writer had read the newest version of every fact it uses before
+writing it, and everyone who gets it may see what went into it. If that cannot be shown, it waits.**
 
-This page is the rule. If the code or a test disagrees with it, one of them is wrong, and the page
-is changed only on purpose.
+This page is the promise to the owner, not a description of the code. If the two disagree, one of them
+is wrong. The page changes only when the owner decides so.
 
-## What that means
+## An example
 
-1. **Behind it** is everything the writer had opened or saved in that job before writing, used or not,
-   and everything behind those entries in turn. Memory cannot tell which ones mattered, so all count.
-2. **Changed** means replaced or withdrawn. If a correction is itself withdrawn, the earlier fact
-   stands again, as if the correction had never been made.
-3. **Rewording a draft changes no fact.** Only the newest version may go out, but work based on the
-   older version does not wait because of the new wording.
-4. **A waiting draft is freed in one way,** unless the change is taken back: someone opens what
-   changed, then saves a new version. The words may stay the same. Sending the old save again,
-   rewording it, reconnecting, or somebody else reading the change does not free it.
-5. **Allowed to see** follows the same trail. A draft is as private as everything behind it taken
-   together, unless the owner opens that draft up. If a new version of a draft is more private than the
-   old one, work based on the old one waits.
-6. **The check happens as the draft goes out,** not earlier. An approval given before a change does not count.
-7. **Nothing else makes a draft wait.** A change to something its writer never saw does not.
+A quote uses a freight fee of 4. A dispatch note, "pallets leave dock 2 Tuesday", does not use the
+fee. The owner changes the fee to 5.
 
-## What memory can and cannot know
+| Draft | What happens |
+| --- | --- |
+| The quote at 4 | Waits |
+| The same save sent again, even after someone read the 5 | Waits |
+| A quote at 4 written before the 5 was read, but saved after | Waits |
+| A quote at 5, written after reading the 5 | May go out |
+| "Buy from Northfield", looked at again after reading the 5 and left as it was | May go out |
+| The dispatch note, even from the same conversation | May go out |
 
-Memory knows what it showed, what was saved, in what order, and on which connection. It does not know
-when a text was written, what the writer used, or anything said outside it. So a change counts as
-seen only if memory showed it to that connection, or that connection saved it, before the draft came in.
+The owner gets one notice: which draft waits, that the fee went from 4 to 5, and what to look at again.
+It does not mention the dispatch note.
 
-## What each kind of program can be promised
+## The details
+
+1. **Facts it uses** include those behind any other work it is based on. The draft has to come with a
+   list of them. Without one, everything opened or saved in that conversation counts as used.
+2. **Newest version.** A fact is out of date once it is replaced or withdrawn. If a correction is itself
+   taken back, the earlier fact is the newest again.
+3. **Rewording a draft changes no fact.** Only its newest version may go out, but work based on the older
+   wording does not wait.
+4. **Freeing a waiting draft** takes someone who reads the change and then looks at the draft again. The
+   words may stay the same. Sending it again, rewording it, reconnecting, or somebody else reading
+   the change is not enough.
+5. **Who may see it.** A draft is as private as everything its writer had read, used or not, unless the
+   owner opens it up. If a new version is more private than the old, work based on the old one waits.
+6. **The check happens as the draft goes out.** An earlier approval does not count.
+7. **Nothing else makes a draft wait.**
+
+## Who can keep this promise
+
+Memory sees what it showed and what was saved. It cannot see when a text was written, or why. The
+program running the assistant has to tell it.
 
 | Program | Promise |
 | --- | --- |
-| LeanAgent, or any program that waits for each answer | The whole rule. |
-| Several programs sharing one job | The whole rule. Each is judged by what it saw itself, and a change made by one makes the others' drafts wait. |
-| Claude connected directly | The same safety, with more waiting: its calls can overlap, so it must open even its own corrections, and it cannot say which entries are drafts. No promise if it can reach the memory file, for example through a shell. |
-| A program that says it waits for each answer but does not | None. |
+| LeanAgent | The whole rule. It knows what the model had read before each reply, and has to pass that on. |
+| Claude connected directly | Out-of-date work waits, and so does some good work, because nothing can tell a second look from a repeat. No promise if it can open the memory file itself, for example with shell commands. |
 
-## What the rule does not catch
+## What it does not catch
 
-- **A change nobody recorded,** such as a correction only mentioned in chat, or a new fact saved
-  without saying which one it replaces.
-- **A mistake fixed only in a draft.** Work that copied the mistake is not told.
-- **A draft based on a search result that was never opened.** Results are for finding, not for relying on.
-- **An old text saved late.** If the writer has since opened the correction, memory takes the text as new.
-- **A draft that misstates a current fact.** The rule checks that facts are current, not that they were
-  used correctly. Reading the draft is still the owner's job.
+- A change nobody recorded, such as one only mentioned in chat, or saved without saying what it replaces.
+- A draft whose list leaves out a fact it used.
+- A mistake fixed only in a draft. Work that copied it is not told.
+- A draft that gets a current fact wrong, or a second look that was careless. Reading it is still the
+  owner's job.
