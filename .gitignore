@@ -1,0 +1,11 @@
+__pycache__/
+*.egg-info/
+build/
+dist/
+.venv/
+
+# Memories are private. Never commit one.
+*.db
+*.db-wal
+*.db-shm
+*.db-journal
