@@ -514,10 +514,10 @@ class Session:
                    where o.who = :who and o.job = :job and e.erased is not null limit 1""",
                 {"who": self.who, "job": self.job}):
             raise NotAllowed("This job knows something that has since been erased, "
-                             "so nothing more can be saved from it. Start a new job.")
+                             "so nothing more can be saved from it. Start a new conversation.")
         if may is not None and not labels <= may:
             raise NotAllowed("This job has read something you may no longer see, "
-                             "so nothing more can be saved from it. Start a new job.")
+                             "so nothing more can be saved from it. Start a new conversation.")
         return labels
 
     def _put(self, text, dated):

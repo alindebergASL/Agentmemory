@@ -110,7 +110,9 @@ use the same `Memory` are refused.
   whole unbroken run counts as one word. Its ranking counts hidden entries too, so the order of results
   can hint that a word appears in one. It never shows which entry or what it says.
 - Erasing finds repeated wording and recorded links, not a loose retelling elsewhere. It does not
-  reach backups or copies of the file, or stop a job that saw only the card of the erased entry.
+  reach backups or copies of the file, or stop a job that saw only the card of the erased entry. Where
+  chats share one run of the server, one that knew the entry stops them all from saving until the server
+  is restarted.
 
 ## Before hosting it online
 
