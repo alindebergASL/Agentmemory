@@ -64,9 +64,10 @@ run(session, "find", {"words": "shipments"})   # the text to hand back to the mo
 | --- | --- |
 | Access | An entry is visible only to assistants with all of its labels. Hidden and missing entries get the same answer, and numbers are random, so gaps say nothing. |
 | Limits travel | Whatever a job writes inherits the labels of everything it opened or found, and of what it replaces. Neighbours, suggestions and held work are listed without their words when showing them would add a limit. The owner can `widen` one entry. |
-| Holds | When a source is replaced or withdrawn, everything resting on it is on hold, however far down. A hold clears when someone opens the change and then writes a version that replaces the held one. Replacing a held entry, or opening it and copying it, does not clear it unless the change was opened too. A job knows the changes it saved itself, so what it writes next rests on them. |
-| Saving again | The same words from the same job give back the first entry, whatever became of it, so a save that is sent twice clears nothing. To say them afresh, open the change first. |
+| Holds | When a source is replaced or withdrawn, everything resting on it is on hold, however far down. A hold clears when someone opens the change and then writes a version that replaces the held one. Replacing a held entry, or opening it and copying it, does not clear it unless the change was read before the new version was written. A job knows the changes it saved itself. |
+| Saving again | The same words from the same job are taken as the same save, sent twice: they give back the first entry, on hold or not. To say after a second look that they still stand, save them as replacing the first. |
 | Drafts | A program can mark an entry as a draft with `session.add(text, draft=True)`. It also rests on every fact its job saved. A newer draft in its place is not a new fact, so it puts nothing else on hold, unless it has a limit the older one did not. A changed fact under it still does, and so does anything but a draft that replaces it. |
+| Listed facts | `uses=[...]` names the entries a draft relies on. Then only those, and what it replaces, can put it on hold. `release(number, warn=...)` reports a change to anything else its writer had read, and stops nothing. Without a list, everything opened or saved in the job counts. |
 | The owner's word | No assistant can write as the owner, or replace or withdraw an owner entry. |
 | History | The database refuses edits and deletes. An entry's links never change either: saving the same text again with something new to say makes a new entry that replaces the first. `open` shows the owner what an entry said, who wrote it and what replaced it. |
 | Erasing | `erase` first lists everything that rests on the entry or repeats its words, and does nothing until each is put under `--also` or `--keep`. The words then leave the database file. A job that opened or wrote the entry can save nothing more. |
@@ -100,18 +101,20 @@ use the same `Memory` are refused.
   email and other people's text to an assistant's session, such as one named `mail`, instead.
 - Work based only on a card inherits its limits but does not go on hold with it. That includes words
   copied from the card of a held entry, unless the new entry is saved as replacing it.
-- The links cannot tell which opened entry a note really used. In a long conversation, an unrelated
-  note saved after opening a fact goes on hold when that fact changes.
-- Memory knows when an entry was saved, not when it was written. So a job's own
-  correction counts as seen only in the session that made it; after connecting again, open it first.
-  Give each connection its own session, and wait for each answer before writing the next save. An old
-  text still slips through if calls overlap within one session, or if it is first saved after something
-  else in the job opened the correction and the job connected again.
-- With Claude connected as above, calls may overlap, so a job has to open even its own correction before
-  what it writes next can be used. From Python, ask for the same with `session(..., in_order=False)`.
-  An entry that a helper in the same conversation opened still counts as seen.
+- The links cannot tell which opened entry was really used, unless the writer lists them. In a long
+  conversation, an unrelated note saved after opening a fact goes on hold when that fact changes. With a
+  list, a fact left off it does not hold the draft; the owner is only warned.
+- Memory knows when an entry was saved, not when it was written. Give each connection its own session. If
+  a model can ask for several calls in one reply, carry them out inside `with session.reply():`, so
+  that what one of them opens does not count as read by the others.
+- With Claude connected as above, nothing shows what it had read when it wrote something. A change made
+  elsewhere and opened in the conversation clears a hold only at a second look: Claude saves, is told that the
+  entry is on hold, and saves again as replacing it. So a rewrite after a correction takes two saves,
+  or three if the first only gave back an earlier entry. From Python, ask for the same with
+  `session(..., in_order=False)`. There, a change the job made itself counts once the job has opened it, so
+  an old text that arrives after that still slips through.
 - Without the draft mark, an entry rests on the changes its job made but not on other facts it saved
-  without opening them.
+  without opening them. With Claude connected as above, it rests on those too.
 - A mistake put right in one draft, with no fact saved about it, does not put work that copied it on hold.
 - The four commands do not mark drafts, so with Claude connected as above every entry counts as a fact.
 - A new entry that matters to finished work but replaces nothing does not put that work on hold.

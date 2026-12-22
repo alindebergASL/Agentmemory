@@ -218,8 +218,10 @@ class Change(Case):
             s = self.m.session("agent", f"job{draft}")
             again = s.add("Quote uses 4", draft=draft)
             self.assertEqual((again.new, again.number, again.state), (False, first, "on hold"))
-            s.open(b)       # looking at the change is what makes it a check
+            s.open(b)       # looking at the change and naming the entry is what makes it a check
             again = s.add("Quote uses 4", draft=draft)
+            self.assertEqual((again.new, again.number, again.state), (False, first, "on hold"))
+            again = s.add("Quote uses 4", [first], draft=draft)
             self.assertEqual((again.new, again.state), (True, "current"))
 
     def test_an_old_save_sent_again_after_it_was_replaced_gives_back_the_old_one(self):
@@ -264,11 +266,12 @@ class Change(Case):
         fee, secret = self.mail("Fee is 4"), self.mail("Margin is 2", "supplier")
         s = self.m.session("agent")
         s.open(fee)
-        s.add("Quote uses 4")
+        first = s.add("Quote uses 4").number
         both = s.add("Fee is 4 and margin is 1", [fee, secret]).number
         self.assertEqual(s.add("Quote uses 4").state, "on hold")
         s.open(both)
-        again = s.add("Quote uses 4").number
+        again = s.add("Quote uses 4", [s.add("Quote uses 4").number]).number
+        self.assertEqual(self.state(first), "replaced")
         self.assertEqual(self.state(again), "current")
         self.assertEqual(self.owner.open(again)[0].labels, ("supplier",))
 
@@ -471,7 +474,8 @@ class Change(Case):
         first, second = s.add("Quote at 4"), s.add("Quote at 4")
         self.assertEqual((second.number, second.new, second.state), (first.number, False, "on hold"))
         s.open(b)
-        third = s.add("Quote at 4")
+        self.assertFalse(s.add("Quote at 4").new)
+        third = s.add("Quote at 4", [first.number])
         self.assertEqual((third.new, third.state, self.state(first.number)), (True, "current", "replaced"))
 
     def test_same_text_again_rests_on_what_was_opened_since(self):
