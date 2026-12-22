@@ -40,9 +40,9 @@ class Plain:
     def changes(self, n):
         found = set()
         for s in self.sources[n]:
-            here = (set() if self.redone(s) else self.ends(s, skip=n)) | ({self.notice[s]} if s in self.notice else set())
-            found |= here
-            if not here or n in self.replaced[s]:
+            ends = set() if self.redone(s) else self.ends(s, skip=n)
+            found |= ends | ({self.notice[s]} if s in self.notice else set())
+            if not ends or n in self.replaced[s]:
                 found |= self.changes(s)
         return found - self.sources[n] - {n}
 

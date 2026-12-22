@@ -337,12 +337,10 @@ class Memory:
             sources, found = self._links(n, "rests_on", up=True), {}
             for s in sources:
                 rewritten = n in self._links(s, "replaces", up=False)
-                changes = set(self._links(s, "withdraws", up=False))
-                if (ends := self._replaced_by(s, apart_from=n)) and not self._redone(s):
-                    changes |= ends
-                found.update(dict.fromkeys(changes, s))
-                # A rewrite still rests on whatever the version before it rested on.
-                if rewritten or not changes:
+                ends = set() if self._redone(s) else self._replaced_by(s, apart_from=n)
+                found.update(dict.fromkeys({*self._links(s, "withdraws", up=False), *ends}, s))
+                # A rewrite, or a source merely taken back, still rests on what was under it.
+                if rewritten or not ends:
                     found = {**self._memo["changes", s], **found}
             self._memo["changes", n] = {c: s for c, s in found.items()
                                         if c != n and c not in sources}

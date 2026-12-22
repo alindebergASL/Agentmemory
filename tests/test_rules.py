@@ -272,6 +272,14 @@ class Change(Case):
         later.add("Quote uses 5. Thanks!", [quote2], draft=True)
         self.assertEqual(self.state(email2), "current")
 
+    def test_taking_back_a_held_draft_and_saving_it_again_does_not_clear_the_hold(self):
+        fee, quote, _ = self.drafts()
+        self.mail("Fee is 5", replaces=[fee])
+        s = self.m.session("agent")
+        s.open(quote)
+        s.withdraw(quote)
+        self.assertEqual(s.add("Quote uses 4, tidied", draft=True).state, "on hold")
+
     def test_a_draft_done_again_does_not_hide_a_changed_fact(self):
         fee, quote, email = self.drafts()
         fee2 = self.mail("Fee is 5", replaces=[fee])
