@@ -1,7 +1,7 @@
-"""Cases for the numbered points of RELEASE_RULE.md, one class for each.
+"""Cases for RELEASE_RULE.md: its numbered points, its lists, and what Claude can be promised.
 
 The example at the top of that page, with its repeats and late saves, has its own checks elsewhere.
-Outside `Point1Lists`, no draft comes with a list of the facts it uses, so everything its writer opened
+Outside `Lists`, no draft comes with a list of the facts it uses, so everything its writer opened
 or saved counts.
 
 Written from the page, not from the code. When one fails, decide which of the two is wrong before
@@ -61,7 +61,7 @@ class Story(unittest.TestCase):
         return day, self.draft("Agenda for Tuesday")
 
 
-class Point1FactsItUses(Story):
+class Point1Behind(Story):
     def test_a_draft_with_nothing_changed_goes_out(self):
         self.goes_out(self.agenda()[1])
 
@@ -136,7 +136,7 @@ class Point1FactsItUses(Story):
         self.waits(draft)
 
 
-class Point1Lists(Story):
+class Lists(Story):
     """The writer reads the fee and the dock, and its draft lists only the dock."""
 
     def setUp(self):
@@ -195,6 +195,19 @@ class Point1Lists(Story):
         self.fact("Pallets leave dock 3", [self.dock])
         self.refused_or_waits(lambda: self.listed("Dispatch note, tidier", [], [self.note]))
 
+    def test_a_fact_only_seen_in_search_results_is_listed(self):
+        other = self.connect("search")
+        other.find("fee")
+        quote = self.listed("Quote at 4", [self.fee], by=other)
+        self.fact("The fee is 5", [self.fee])
+        self.waits(quote)
+
+    def test_a_note_behind_the_draft_left_a_fact_off_its_list(self):
+        cost = self.writer.add("The total is 14", uses=[self.dock]).number
+        quote = self.listed("Quote at 14", [cost], by=self.connect("quote"))
+        self.fact("The fee is 5", [self.fee])
+        self.assertEqual(self.warnings(quote), [("The fee is 4", "The fee is 5")])
+
     def test_leaving_a_fact_off_the_list_does_not_make_the_draft_less_private(self):
         self.owner.allow("writer", ["pay"])
         self.writer.open(self.owner.add("Sam earns 40", labels=["pay"]).number)
@@ -208,7 +221,7 @@ class Point1Lists(Story):
         self.waits(draft)
 
 
-class Point2NewestVersion(Story):
+class Point2Changed(Story):
     def test_a_fact_is_withdrawn(self):
         day, draft = self.agenda()
         self.owner.withdraw(day)
@@ -545,6 +558,26 @@ class Programs(Story):
         self.waits(agenda)
 
 
+    def test_claude_reads_a_change_and_saves_again(self):
+        claude = self.connect("chat", in_order=False)
+        day = self.fact("The meeting is on Tuesday")
+        claude.open(day)
+        agenda = claude.add("Agenda for Tuesday").number
+        claude.open(self.fact("The meeting is on Thursday", [day]))
+        self.refused_or_waits(lambda: claude.add("Agenda for Tuesday, late").number)
+        first = claude.add("Agenda for Thursday", [agenda]).number
+        self.waits(first)
+        self.goes_out(claude.add("Agenda for Thursday, checked", [first]).number)
+
+    def test_claude_and_unrelated_work(self):
+        claude = self.connect("chat", in_order=False)
+        day = self.fact("The meeting is on Tuesday")
+        claude.open(day)
+        note = claude.add("The printer needs paper").number
+        self.fact("The meeting is on Thursday", [day])
+        self.waits(note)
+
+
 class NotCaught(Story):
     """What the page says the rule does not catch. If one of these starts to wait, update the page."""
 
@@ -552,6 +585,12 @@ class NotCaught(Story):
         _, draft = self.agenda()
         self.fact("The meeting has moved to Thursday")
         self.goes_out(draft)
+
+    def test_claude_saves_an_old_text_after_opening_its_own_correction(self):
+        claude = self.connect("chat", in_order=False)
+        day = claude.add("The meeting is on Tuesday").number
+        claude.open(claude.add("The meeting is on Thursday", [day]).number)
+        self.goes_out(claude.add("Agenda for Tuesday").number)
 
     def test_a_mistake_fixed_only_in_a_draft(self):
         _, agenda = self.agenda()
