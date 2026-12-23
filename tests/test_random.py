@@ -217,7 +217,7 @@ class RandomHistories(unittest.TestCase):
                 known = (late[1] if reply else opened) | plain.own(job)
                 if reply:       # what this reply changed, the rest of it may not have taken in
                     new = known - late[1]
-                    old = plain.facts_changed(new)
+                    old = {n for n in plain.facts_changed(new) if not plain.before(n) & set(olds)}
                     known |= old
                     credit = (credit | old - plain.changed(late[1])) - (new & plain.changed(
                         (late[1] | old | set(olds) | (uses or set())) - new))

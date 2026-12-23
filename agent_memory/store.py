@@ -648,7 +648,9 @@ class Session:
         opened = set(self._opened())
         known = (opened if self._before is None else self._before) | self._own()
         saved = set() if self._before is None else known - self._before
-        named = set().union(*map(self._changed_by, saved))
+        # Not for a correction that puts something else in the place of a version it took back.
+        named = {i for i in set().union(*map(self._changed_by, saved))
+                 if not m._reach([i], "replaces", up=True) & set(olds) - {i}}
         known |= named
         listed = {*olds, *(known if uses is None else uses)}
         if self._in_order:

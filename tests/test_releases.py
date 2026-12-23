@@ -366,6 +366,18 @@ class Releases(unittest.TestCase):
                         [(was, _)] = self.owner.unlisted_changes(draft)
                         self.assertEqual(was.number, made[0])
 
+    def test_a_correction_in_place_of_one_that_its_reply_took_back_is_current(self):
+        four = self.job.add("Freight is 4").number
+        five = self.job.add("Freight is 5", [four]).number
+        other = self.memory.session("planner", "other")
+        other.open(four)
+        with other.reply():
+            other.withdraw(five)
+            six = other.add("Freight is 6", [four])
+            quote = other.add("Quote at 4", draft=True).number
+        self.assertEqual(six.state, "current")
+        self.assertFalse(self.released(quote))
+
     def one_reply(self, name, order):
         """A total, the fee under it and a dock plan with a list, saved by one reply in this order."""
         job, saved = self.memory.session("planner", name), {}
