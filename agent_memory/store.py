@@ -391,47 +391,53 @@ class Memory:
     def _unseen_changes(self, i):
         """Changes to anything this entry rests on that its writer had not seen.
 
-        Returns {the change: the source it changed}. Opening the change and writing
-        again is what clears a hold, so a hold cannot be passed on by copying.
+        Returns {(the change, the source it changed)}. Opening the change and writing
+        again is what clears a hold, so a hold cannot be passed on by copying, and
+        somebody else having read the change does not clear it.
         A draft done again is not a change: what the draft itself rested on still counts.
         """
-        for n in sorted(self._reach([i], "rests_on", up=True, done="changes")):  # sources first
-            if ("changes", n) not in self._memo:
-                self._memo["changes", n] = {**self._changes_beside(n),
-                                            **self._changes_to(self._links(n, "rests_on", up=True), n)}
-        return self._memo["changes", i]
+        memo = self._memo
+        if ("changes", i) not in memo:
+            under = lambda n: {*self._links(n, "rests_on", up=True), *self._links(n, "beside", up=True)}
+            todo = sorted(self._walk([i], lambda n: {s for s in under(n) if ("changes", s) not in memo}))
+            memo.update({("changes", n): set() for n in todo})
+            # Sources come first. But what one reply saved can lead back to itself: then go round
+            # until nothing is added.
+            again = True
+            while again:
+                again = False
+                for n in todo:
+                    known = {*self._links(n, "rests_on", up=True), *self._beside(n)}
+                    found = self._changes_to(under(n), n, known)
+                    again |= found != memo["changes", n] and bool(self._links(n, "beside", up=False))
+                    memo["changes", n] = found
+        return memo["changes", i]
 
     def _known(self, n):
         """What its writer is on record as having known, used or not."""
         return {*self._links(n, "rests_on", up=True), *self._beside(n), *self._aside(n, "unlisted")}
 
-    def _changes_beside(self, n):
-        """The same for what else its reply saved. That may rest on this entry in turn, so each fact
-        under it is looked at by itself. A change its own reply made, it may or may not have taken
-        in: such a change counts, and so does taking it back."""
-        if not (beside := self._beside(n, unread=True)):
-            return {}
-        found = {}
-        for s in self._under(beside, unread=True) - {n}:
-            ends = set() if self._redone(s) else self._replaced_by(s, apart_from=n)
-            found.update(dict.fromkeys({*self._links(s, "withdraws", up=False), *ends}, s))
-        known = {n, *self._under(self._beside(n)), *self._links(n, "rests_on", up=True)}
-        return {c: s for c, s in found.items() if c not in known}
-
-    def _changes_to(self, sources, n):
-        """The same, if entry n rested on these."""
-        found = {}
+    def _changes_to(self, sources, n, known=None):
+        """The unseen changes if entry n rested on these. Its writer had read them, or only `known`."""
+        found = set()
         for s in sources:
             rewritten = n in self._links(s, "replaces", up=False)
             ends = set() if self._redone(s) else self._replaced_by(s, apart_from=n)
-            found.update(dict.fromkeys({*self._links(s, "withdraws", up=False), *ends}, s))
+            found |= {(c, s) for c in (*self._links(s, "withdraws", up=False), *ends)}
             # A rewrite, or a source merely taken back, still rests on what was under it.
             if rewritten or not ends:
-                found = {**self._unseen_changes(s), **found}
+                found |= self._unseen_changes(s)
         # Taking the place of a change does not show that its writer had read it.
         for old in set(self._links(n, "replaces", up=True)).difference(sources):
-            found.update({old: s for s in self._reach([old], "replaces", up=True) if s in sources})
-        return {c: s for c, s in found.items() if c != n and c not in sources}
+            found |= {(old, s) for s in self._reach([old], "replaces", up=True) if s in sources}
+        known = sources if known is None else known
+        return {(c, s) for c, s in found if c != n and c not in known}
+
+    def _news(self, entries, sources, n=None):
+        """Which of these change something entry n would rest on, even if they were changed since."""
+        found = {c for c, _ in self._changes_to(sources, n)}
+        older = lambda i: self._reach([i, *self._links(i, "withdraws", up=True)], "replaces", up=True)
+        return {i for i in entries if i in found or i not in sources and older(i) & sources}
 
     def _state(self, who, i):
         number = lambda n: self._ids("select number from entry where id = ?", n)[0]
@@ -445,7 +451,7 @@ class Memory:
         if ends := self._replaced_by(i):
             return "replaced", "by " + (shown(ends) or "an entry you may not see")
         if changes := self._unseen_changes(i):
-            for change, source in sorted(changes.items(), reverse=True):
+            for change, source in sorted(changes, reverse=True):
                 if self._sees(who, change):
                     verb = "withdrawn" if self._links(change, "withdraws", up=True) else "replaced"
                     name = f"#{number(source)}" if self._sees(who, source) else "a source"
@@ -494,13 +500,22 @@ class Session:
     def reply(self):
         """For the program running the assistant: carry out the calls of one reply in here. They
         were all written before any was answered, so what one opens, the others had not read, and
-        what one changes, the others may not have taken in, whichever is carried out first."""
-        with self.memory._lock:
-            self._reply, self._before = set(), set(self._opened()) | self._own()
+        what one changes, the others may not have taken in, whichever is carried out first.
+
+        It is saved as a whole when the block ends, so nobody meets half a correction. Raise in
+        it to save none of it. Other programs wait meanwhile, so don't ask a model or a person."""
+        m = self.memory
+        with m._lock:
+            if m._depth:
+                raise NotAllowed("Another reply is being carried out. Finish that first.")
+        read = set(self._read)      # what is undone was never read
         try:
-            yield
+            with m._tx():
+                self._reply, self._before = set(), set(self._opened()) | self._own()
+                yield
+            read = self._read | self._reply
         finally:
-            self._read |= self._reply
+            self._read = read
             self._reply = self._before = None
             self._saved = {}
 
@@ -625,7 +640,7 @@ class Session:
             saved = Added(e.number, new, e.state, e.why, held, tuple(closest))
         self._read.add(i)
         if self._reply is not None:
-            self._saved[i] = uses is not None
+            self._saved[i] = uses is not None and self._saved.get(i, True)
         return saved
 
     def _changed_by(self, i):
@@ -644,7 +659,7 @@ class Session:
                 known = m._known(n)
                 if fact == n or fact in known:
                     continue
-                if fact in m._changes_to(known, n):     # it must go on counting as a change
+                if m._news({fact}, known, n):     # it must go on counting as a change
                     m.db.execute("insert or ignore into aside values(?, ?, 'unread')", (n, fact))
                 elif listed:
                     m.db.execute("insert into aside values(?, ?, 'unlisted')", (n, fact))
@@ -675,8 +690,8 @@ class Session:
             read = opened & set(m._ids("select id from entry where author = ? and job = ?",
                                        self.who, self.job))
         if saved:
-            read = read | (changed - m._changes_to(self._before, None).keys())
-            read -= saved & m._changes_to((self._before | changed | listed) - saved, None).keys()
+            read = read | (changed - m._news(changed, self._before))
+            read -= m._news(saved, (self._before | changed | listed) - saved)
         if copy is None:
             # Numbers are random, so naming one shows that this was written after it was given
             # out, and so after everything the job had opened by then.
@@ -684,10 +699,9 @@ class Session:
                                                " and job = ?", i, self.who, self.job)]
             read = read.union(named, *(m._aside(i, "unread") for i in named))
         else:       # the same save again does not show that it takes in what changed under it
-            under = m._under([copy])
-            newer = m._reach(under, "replaces", up=False)
+            newer = m._reach(m._under([copy]), "replaces", up=False)
             newer |= {n for i in newer for n in m._links(i, "withdraws", up=False)}
-            read = read - (newer - under) | m._known(copy).difference(m._aside(copy, "unlisted"))
+            read = read - newer | m._known(copy).difference(m._aside(copy, "unlisted"))
         # Replacing something seen only as a card is fine if nothing older was used.
         read |= {i for i in olds if i not in opened
                  and not listed & (m._reach([i], "replaces", up=True) - {i})}
@@ -708,7 +722,7 @@ class Session:
         sources = settle(listed)
         unlisted = settle(known) - sources
         if copy is not None:    # nor what changed beside it
-            unlisted -= m._changes_to(m._known(copy), copy).keys()
+            unlisted -= m._news(unlisted, m._known(copy), copy)
         return sources, unlisted, unread, unread & (saved | changed)
 
     def _own(self):
@@ -796,7 +810,7 @@ class Session:
         """(what it was, the change) for each, in full."""
         m = self.memory
         return [(m._entry(self.who, source), m._entry(self.who, change))
-                for change, source in sorted(changes.items())
+                for change, source in sorted(changes)
                 if m._sees(self.who, source) and m._sees(self.who, change)]
 
     def why_held(self, number):
@@ -807,15 +821,15 @@ class Session:
     def unlisted_changes(self, number):
         """The same for what its writer, or the writer of anything under it, had read and did not
         list as used, or may not have read. These stop nothing."""
-        m, changes = self.memory, {}
+        m, changes = self.memory, set()
         with m._tx():
             i = m._find_id(self.who, number)
             for n in m._under([i]):
-                changes.update(m._changes_to(m._known(n), n))
+                changes |= m._changes_to(m._known(n), n)
                 # It may have been written with a change in mind that was taken back since.
-                changes.update({notice: c for c in m._aside(n, "unread")
-                                for notice in m._links(c, "withdraws", up=False)})
-            return self._changed({c: s for c, s in changes.items() if c not in m._known(i)})
+                changes |= {(notice, c) for c in m._aside(n, "unread")
+                            for notice in m._links(c, "withdraws", up=False)}
+            return self._changed({(c, s) for c, s in changes if c not in m._known(i)})
 
     @contextmanager
     def release(self, number, to=(), warn=None):
@@ -825,8 +839,9 @@ class Session:
                 publish(text)
 
         Refuses unless the entry is current and this caller, and everyone in `to`, may
-        still see it. `warn(was, now)` is called for each of `unlisted_changes`. Nothing in the log can change until the
-        block ends, so keep it short.
+        still see it. `warn(was, now)` is called first for each of `unlisted_changes`, and stops
+        the release if it raises. Nothing in the log can change from then until the block ends,
+        so keep it short: ask the owner before, and here only check that nothing is new.
         Until then, anything else that uses this Memory from the same thread is refused,
         other tasks on its event loop included; other threads and programs wait.
         """
@@ -839,11 +854,11 @@ class Session:
             for other in to:
                 if not m._sees(other, i):
                     raise NotAllowed(f"{other} may not see #{number}.")
-            if warn:
-                for was, now in self.unlisted_changes(number):
-                    warn(was, now)
+            changes = self.unlisted_changes(number) if warn else ()
             m._releasing = True
             try:
+                for was, now in changes:
+                    warn(was, now)
                 yield e.text
             finally:
                 m._releasing = False

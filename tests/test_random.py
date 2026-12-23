@@ -16,6 +16,7 @@ class Plain:
         self.sources, self.replaced, self.notice = {}, {}, {}
         self.job, self.drafts = {}, set()
         self.unread, self.unlisted, self.beside = {}, {}, {}
+        self.settled = None         # what has changed under each, while that is worked out
 
     def put(self, n, who, labels, sources=(), job=None):
         self.order.append(n)
@@ -89,7 +90,7 @@ class Plain:
             for fact in (*sorted(self.facts_changed([last]) - {n}, key=self.order.index), last):
                 if fact == n or fact in self.known(n):
                     continue
-                if fact in self.changed(self.known(n), n):
+                if self.news_to({fact}, self.known(n), n):
                     self.unread[n].add(fact)
                 elif n in listed:
                     self.unlisted[n].add(fact)
@@ -100,7 +101,7 @@ class Plain:
         """Whatever took the place of, or took back, anything under this."""
         under = self.under(n)
         newer = {k for k in self.order if k in under or self.before(k) & under}
-        return (newer | {self.notice[k] for k in newer if k in self.notice}) - under
+        return (newer | {self.notice[k] for k in newer if k in self.notice})
 
     def basis(self, known, opened, read, olds, uses):
         """What new words rest on, what else was read, and the changes not known to be read."""
@@ -111,16 +112,20 @@ class Plain:
         return sources, both(self.stands, known) - sources, both(self.missed, listed | known)
 
     def changes(self, n):
-        found = self.changed(self.sources[n], n)
-        if self.beside[n]:
-            under = self.under(*self.beside[n] - self.unread[n])
-            for s in self.under(*self.beside[n], unread=True) - {n}:
-                new = (set() if self.redone(s) else self.ends(s, skip=n)) | (
-                    {self.notice[s]} if s in self.notice else set())
-                found |= new - under - self.sources[n] - {n}
-        return found
+        """What changed under this that its own writer had not read. What one reply saved can lead
+        back to itself, so start from nothing and go round until nothing is added."""
+        if self.settled is None:
+            found = dict.fromkeys(self.order, frozenset())
+            while found != self.settled:
+                self.settled = found
+                found = {k: frozenset(self.changed(self.sources[k] | self.beside[k], k,
+                                                   self.sources[k] | self.beside[k] - self.unread[k]))
+                         for k in self.order}
+            result, self.settled = found, None
+            return result[n]
+        return self.settled[n]
 
-    def changed(self, sources, n=None):
+    def changed(self, sources, n=None, known=None):
         found = set()
         for s in sources:
             ends = set() if self.redone(s) else self.ends(s, skip=n)
@@ -129,7 +134,13 @@ class Plain:
                 found |= self.changes(s)
         found |= {old for old, new in self.replaced.items()
                   if n in new and old not in sources and self.before(old) & sources}
-        return found - sources - {n}
+        return found - (sources if known is None else known) - {n}
+
+    def news_to(self, entries, sources, n=None):
+        """Which of these change something among these sources, even if they were changed since."""
+        found = self.changed(sources, n)
+        return {i for i in entries if i in found or i not in sources and sources & self.before(i).union(
+            *({k} | self.before(k) for k, notice in self.notice.items() if notice == i))}
 
     def state(self, n):
         if n in self.notice:
@@ -153,11 +164,11 @@ class RandomHistories(unittest.TestCase):
         owner = m.owner()
         for who, labels in ACCESS.items():
             owner.allow(who, labels)
-        jobs, states = {}, {}
+        jobs, states, replying = {}, {}, None       # one reply at a time: it is saved as a whole
         for step in range(35):
             held = None
             who = rnd.choice("aabbc")
-            if (who not in jobs) or rnd.random() < .3:
+            if (who not in jobs) or rnd.random() < .3 and (not replying or replying is not jobs[who][4]):
                 jobs[who] = (f"job{step}", set(), set(), [], [])
             job, opened, carried, written, sessions = jobs[who]
             if not sessions or rnd.random() < .1:   # connected again, or twice at once
@@ -167,12 +178,15 @@ class RandomHistories(unittest.TestCase):
             s, in_order, read, reply, late = session
             if rnd.random() < .2:       # a reply with several calls begins, or ends
                 if reply:
+                    replying = None
                     reply.__exit__(None, None, None)
                     read |= late[0]
                     session[3:] = reply, late = None, None
-                else:
+                elif not replying:
+                    replying = sessions
                     session[3:] = reply, late = s.reply(), (set(), opened | plain.own(job), [], set())
                     reply.__enter__()
+                    without = set()
             visible = [n for n in plain.order if plain.sees(who, n)]
             pick = lambda: rnd.choice(visible[-8:])
             action = rnd.choice(["owner", "open", "open", "open", "add", "add", "replace", "replace", "again",
@@ -224,8 +238,8 @@ class RandomHistories(unittest.TestCase):
                     old = {n for n in plain.facts_changed(new) if not plain.before(n) & set(olds)}
                     known |= old
                     own = new | old
-                    credit = (credit | old - plain.changed(late[1])) - (new & plain.changed(
-                        (late[1] | old | set(olds) | (uses or set())) - new))
+                    credit = (credit | old - plain.news_to(old, late[1])) - plain.news_to(
+                        new, (late[1] | old | set(olds) | (uses or set())) - new)
                 sources, unlisted, unread = plain.basis(
                     known, opened,
                     set().union(*(credit - plain.news(c) | plain.sources[c] | plain.beside[c] - plain.unread[c]
@@ -233,7 +247,7 @@ class RandomHistories(unittest.TestCase):
                     else named.union(credit, *(plain.unread[n] for n in named)),
                     set(olds), uses)
                 for c in same if repeat else ():    # the same again does not take in what changed
-                    unlisted = unlisted - plain.changed(plain.known(c), c)
+                    unlisted = unlisted - plain.news_to(unlisted, plain.known(c), c)
                 labels = carried.union(*(plain.labels[k] for k in olds))
                 keep = repeat and not same & plain.notice.keys() and any((c in plain.drafts) == draft and sources <= plain.sources[c] | plain.beside[c] | {c} and labels <= plain.labels[c]
                            and all(old == c or c in plain.replaced[old] for old in olds) for c in same)
@@ -266,7 +280,12 @@ class RandomHistories(unittest.TestCase):
                     if not draft:
                         plain.saved_after(n, late[2], late[3])
                     late[2].append(n)
-                    (late[3].discard if uses is None else late[3].add)(n)
+                    if uses is None:
+                        without.add(n)
+                    if n not in without:        # one save without a list is enough
+                        late[3].add(n)
+                    else:
+                        late[3].discard(n)
                 read.add(n)
                 self.assertEqual(added.state, plain.state(n))
                 self.unasked((*added.closest, *added.held.entries), plain, carried)
@@ -278,6 +297,8 @@ class RandomHistories(unittest.TestCase):
                 self.assertLessEqual(len(now), held.total)
                 if held.total == len(held.entries):
                     self.assertLessEqual(now, {e.number for e in held.entries})
+        if replying:
+            next(x[3] for x in replying if x[3]).__exit__(None, None, None)
         for n in rnd.sample(plain.order, 5):    # a change taken back leaves no trace
             if states[n] in ("current", "on hold"):
                 change = owner.add("word fact undone", [n])

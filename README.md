@@ -110,6 +110,9 @@ use the same `Memory` are refused.
 - Memory knows when an entry was saved, not when it was written. Give each connection its own session. If
   a model can ask for several calls in one reply, carry them out inside `with session.reply():`, so
   that what one of them opens or changes does not count as read by the others, whichever comes first.
+  They are saved as a whole when the block ends, or not at all if it raises, so a stop partway leaves no
+  half correction. Check the answers inside it: if something was taken back and its replacement was
+  refused, raise.
   All the new facts of one reply, and all it changes, count for everything else it saved, in any order. So
   two unrelated notes saved together without lists each go on hold when the other changes. What was saved by a version
   without this rule stays as it was, and a program that still runs such a version does not apply it.
@@ -119,6 +122,8 @@ use the same `Memory` are refused.
   or three if the first only gave back an earlier entry. From Python, ask for the same with
   `session(..., in_order=False)`. There, a change the job made itself counts once the job has opened it, so
   an old text that arrives after that still slips through.
+- Taking back a correction in one reply and saving a new one in the next leaves the earlier fact standing in
+  between, and drafts based on it can go out. Replacing the correction directly avoids that.
 - A mistake put right in one draft, with no fact saved about it, does not put work that copied it on hold.
 - The four commands do not mark drafts, so with Claude connected as above every entry counts as a fact.
 - A new entry that matters to finished work but replaces nothing does not put that work on hold.
