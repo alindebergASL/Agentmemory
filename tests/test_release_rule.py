@@ -296,6 +296,40 @@ class OneReply(Story):
                     self.goes_out(draft)
                     self.assertEqual(len(self.owner.unlisted_changes(draft)), 1)
 
+    def draft_before_fact(self, uses, earlier=False):
+        """A draft, and a fact saved after it: in the same reply, or in the next one."""
+        writer = self.connect(f"{uses is None}-{earlier}")
+        with writer.reply():
+            draft = writer.add("Menu for 12", draft=True, uses=uses).number
+            lunch = None if earlier else writer.add("Lunch is at 12").number
+        if earlier:
+            with writer.reply():
+                lunch = writer.add("Lunch is at 12").number
+        return draft, lunch
+
+    def test_the_same_when_the_new_fact_is_withdrawn_and_for_work_based_on_the_draft(self):
+        for uses in (None, []):
+            with self.subTest(uses=uses):
+                draft, lunch = self.draft_before_fact(uses)
+                helper = self.memory.session("helper", f"handout-{uses is None}")
+                helper.open(draft)
+                handout = helper.add("Handout with the menu", draft=True, uses=[draft]).number
+                self.owner.withdraw(lunch)
+                for work in (draft, handout):
+                    if uses is None:
+                        self.waits(work)
+                    else:
+                        self.goes_out(work)
+                        self.assertEqual(len(self.owner.unlisted_changes(work)), 1)
+
+    def test_a_fact_from_a_later_reply_does_not_count_for_the_draft(self):
+        for uses in (None, []):
+            with self.subTest(uses=uses):
+                draft, lunch = self.draft_before_fact(uses, earlier=True)
+                self.fact("Lunch is at 1", [lunch])
+                self.goes_out(draft)
+                self.assertEqual(self.owner.unlisted_changes(draft), [])
+
     def test_a_new_fact_that_changes_nothing_does_not_hold_the_draft(self):
         with self.writer.reply():
             self.writer.add("Lunch is at 12")
