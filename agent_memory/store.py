@@ -34,6 +34,10 @@ create table if not exists aside(      -- what the writer of an entry had read b
   entry integer not null, other integer not null,       -- as used, and changes it may not have read
   kind text not null check(kind in ('unlisted', 'unread')),
   primary key(entry, other, kind)) without rowid;
+create table if not exists beside(     -- facts saved after this entry, by the same reply. Its writer
+  child integer not null, parent integer not null,      -- knew them, so their changes count too
+  primary key(child, parent)) without rowid;
+create index if not exists beside_parent on beside(parent);
 create table if not exists access(who text primary key, labels text not null);
 create table if not exists opened(who text, job text, entry integer,
   primary key(who, job, entry)) without rowid;
@@ -60,6 +64,10 @@ create trigger if not exists draft_kept before delete on draft
 create trigger if not exists aside_fixed before update on aside
   begin select raise(abort, 'links are never edited'); end;
 create trigger if not exists aside_kept before delete on aside
+  begin select raise(abort, 'links are never deleted'); end;
+create trigger if not exists beside_fixed before update on beside
+  begin select raise(abort, 'links are never edited'); end;
+create trigger if not exists beside_kept before delete on beside
   begin select raise(abort, 'links are never deleted'); end;
 """
 
@@ -303,8 +311,20 @@ class Memory:
         if key not in self._memo:
             here, there = ("child", "parent") if up else ("parent", "child")
             self._memo[key] = self._ids(
+                f"select {there} from beside where {here} = ?", i) if kind == "beside" else self._ids(
                 f"select {there} from link where {here} = ? and kind = ?", i, kind)
         return self._memo[key]
+
+    def _under(self, starts, up=True):
+        """These and everything their writers relied on; or, with up=False, all that relies on them.
+        What one reply saved can lead back to itself."""
+        seen, todo = set(starts), list(starts)
+        while todo:
+            i = todo.pop()
+            new = {*self._links(i, "rests_on", up), *self._links(i, "beside", up)} - seen
+            seen |= new
+            todo += new
+        return seen
 
     def _reach(self, starts, kind, up, done=None):
         """Everything linked to these. Goes no further where `done` is already worked out."""
@@ -364,8 +384,26 @@ class Memory:
         """
         for n in sorted(self._reach([i], "rests_on", up=True, done="changes")):  # sources first
             if ("changes", n) not in self._memo:
-                self._memo["changes", n] = self._changes_to(self._links(n, "rests_on", up=True), n)
+                self._memo["changes", n] = {**self._changes_beside(n),
+                                            **self._changes_to(self._links(n, "rests_on", up=True), n)}
         return self._memo["changes", i]
+
+    def _known(self, n):
+        """What its writer is on record as having known, used or not."""
+        return {*self._links(n, "rests_on", up=True), *self._links(n, "beside", up=True),
+                *self._aside(n, "unlisted")}
+
+    def _changes_beside(self, n):
+        """The same for the facts saved after it in its reply. Those may rest on this entry in turn,
+        so each fact under them is looked at by itself."""
+        if not (later := self._links(n, "beside", up=True)):
+            return {}
+        under, found = self._under(later) - {n}, {}
+        for s in under:
+            ends = set() if self._redone(s) else self._replaced_by(s, apart_from=n)
+            found.update(dict.fromkeys({*self._links(s, "withdraws", up=False), *ends}, s))
+        known = {n, *under, *self._links(n, "rests_on", up=True)}
+        return {c: s for c, s in found.items() if c not in known}
 
     def _changes_to(self, sources, n):
         """The same, if entry n rested on these."""
@@ -437,6 +475,7 @@ class Session:
         self._in_order = in_order
         self._read = set()                  # what its writer has read
         self._reply = self._before = None   # what this reply opened; what its job knew before it
+        self._saved = {}                    # what this reply saved, and whether it gave a list
 
     @contextmanager
     def reply(self):
@@ -450,6 +489,7 @@ class Session:
         finally:
             self._read |= self._reply
             self._reply = self._before = None
+            self._saved = {}
 
     def _show(self, ids):
         """Cards. Their words count towards the limits on what this job writes next."""
@@ -548,16 +588,18 @@ class Session:
                 m.db.executemany("insert into link values(?, ?, 'replaces')",
                                  [(i, old) for old in olds])
                 m.db.executemany("insert into aside values(?, ?, ?)",
-                                 [*((i, s, "unlisted") for s in unlisted),
-                                  *((i, c, "unread") for c in unread)])
+                                 [(i, c, "unread") for c in unread])
                 if draft:
                     m.db.execute("insert into draft values(?)", (i,))
                 if self.who != OWNER:       # what the job writes next may repeat this
                     m.db.executemany("insert or ignore into carried values(?, ?, ?)",
                                      [(self.who, self.job, label) for label in labels])
-                m._memo.clear()
-            held = self._now_held(m._reach(before := m._drafts_before(olds), "rests_on", up=False)
-                                  - {i, *before})
+            m.db.executemany("insert or ignore into aside values(?, ?, 'unlisted')",
+                             [(i, s) for s in unlisted - {i}])
+            m._memo.clear()
+            linked = set() if draft else self._link_earlier(i)
+            before = m._drafts_before(olds)
+            held = self._now_held(m._under(before | linked, up=False) - {i, *before})
             closest = []
             if new and not asked:
                 near = [n for n in m._search(self.who, text, 16)
@@ -566,7 +608,26 @@ class Session:
             e = m._entry(self.who, i, card=True)
             saved = Added(e.number, new, e.state, e.why, held, tuple(closest))
         self._read.add(i)
+        if self._reply is not None:
+            self._saved[i] = uses is not None
         return saved
+
+    def _link_earlier(self, i):
+        """The writer of a reply knew this fact when it wrote what the reply saved before it. So a
+        change to the fact counts there as it does where the fact came first: it holds what gave
+        no list, and warns about the rest. Returns what it can hold."""
+        m, linked = self.memory, set()
+        for n, listed in self._saved.items():
+            known = m._known(n)
+            # A fact that itself changes what the entry relied on must go on counting as a change.
+            if n != i and i not in known and i not in m._changes_to(known, n):
+                if listed:
+                    m.db.execute("insert into aside values(?, ?, 'unlisted')", (n, i))
+                else:
+                    m.db.execute("insert into beside values(?, ?)", (n, i))
+                    linked.add(n)
+                m._memo.clear()
+        return linked
 
     def _sources(self, olds, uses, copy):
         """What an entry saved now rests on, what its writer had read but did not list, and the
@@ -584,7 +645,7 @@ class Session:
             read = opened & set(m._ids("select id from entry where author = ? and job = ?",
                                        self.who, self.job))
         if self._before is not None and (saved := known - self._before):
-            read = read - (saved & m._changes_to(self._before, None).keys())
+            read = read - (saved & m._changes_to(self._before | listed - saved, None).keys())
         if copy is None:
             # Numbers are random, so naming one shows that this was written after it was given
             # out, and so after everything the job had opened by then.
@@ -592,10 +653,11 @@ class Session:
                                                " and job = ?", i, self.who, self.job)]
             read = read.union(named, *(m._aside(i, "unread") for i in named))
         else:       # the same save again does not show that it takes in what changed under it
-            under = m._reach([copy], "rests_on", up=True)
+            under = m._under([copy])
             newer = m._reach(under, "replaces", up=False)
             newer |= {n for i in newer for n in m._links(i, "withdraws", up=False)}
-            read = {*(read - (newer - under)), *m._links(copy, "rests_on", up=True)}
+            read = {*(read - (newer - under)), *m._links(copy, "rests_on", up=True),
+                    *m._links(copy, "beside", up=True)}
         # Replacing something seen only as a card is fine if nothing older was used.
         read |= {i for i in olds if i not in opened
                  and not listed & (m._reach([i], "replaces", up=True) - {i})}
@@ -614,7 +676,10 @@ class Session:
             return settled
 
         sources = settle(listed)
-        return sources, settle(known) - sources, unread
+        unlisted = settle(known) - sources
+        if copy is not None:    # nor what changed beside it
+            unlisted -= m._changes_to(m._known(copy), copy).keys()
+        return sources, unlisted, unread
 
     def _own(self):
         """What this job knows without opening it: the facts it saved and the changes it made."""
@@ -641,7 +706,8 @@ class Session:
         """Whether an entry already has all of these, as when a save is simply repeated."""
         links = self.memory._links
         had = self.memory._ids("select label from limits where entry = ?", i)  # widened or not
-        return (self.memory._is_draft(i) == draft and sources <= {i, *links(i, "rests_on", up=True)}
+        return (self.memory._is_draft(i) == draft and sources <= {
+                    i, *links(i, "rests_on", up=True), *links(i, "beside", up=True)}
                 and set(olds) <= {i, *links(i, "replaces", up=True)} and labels <= set(had))
 
     def _writable(self, labels):
@@ -691,7 +757,7 @@ class Session:
                              [(notice, label) for label in labels])
             m.db.execute("insert into link values(?, ?, 'withdraws')", (notice, i))
             m._memo.clear()
-            held = self._now_held(m._reach([i], "rests_on", up=False) - {i})
+            held = self._now_held(m._under([i], up=False) - {i})
         self._read.add(notice)
         return held
 
@@ -713,10 +779,9 @@ class Session:
         m, changes = self.memory, {}
         with m._tx():
             i = m._find_id(self.who, number)
-            known = lambda n: {*m._links(n, "rests_on", up=True), *m._aside(n, "unlisted")}
-            for n in m._reach([i], "rests_on", up=True):
-                changes.update(m._changes_to(known(n), n))
-            return self._changed({c: s for c, s in changes.items() if c not in known(i)})
+            for n in m._under([i]):
+                changes.update(m._changes_to(m._known(n), n))
+            return self._changed({c: s for c, s in changes.items() if c not in m._known(i)})
 
     @contextmanager
     def release(self, number, to=(), warn=None):
@@ -788,7 +853,7 @@ class Owner(Session):
         m = self.memory
         with m._tx():
             changed = m._ids("select distinct parent from link where kind <> 'rests_on'")
-            return self._show(m._held(OWNER, m._reach(changed, "rests_on", up=False)))
+            return self._show(m._held(OWNER, m._under(changed, up=False)))
 
     def erase(self, number, also=(), keep=()):
         """Destroy the words of an entry, leaving its number, date and author.
@@ -814,7 +879,8 @@ class Owner(Session):
             touched, todo = set(targets), list(targets & bodies.keys())
             while todo:
                 for i in m._ids("select child from link where parent = :i union select entry"
-                                " from aside where other = :i", {"i": todo.pop()}):
+                                " from aside where other = :i union select child"
+                                " from beside where parent = :i", {"i": todo.pop()}):
                     if i not in touched:
                         touched.add(i)
                         todo.append(i)

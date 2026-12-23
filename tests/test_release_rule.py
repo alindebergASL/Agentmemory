@@ -280,6 +280,22 @@ class OneReply(Story):
                 pass
             self.assertEqual(found, ["The meeting is at 9"])
 
+    def test_a_new_fact_from_the_same_reply_counts_in_either_order(self):
+        for uses, draft_first in ((None, True), (None, False), ([], True), ([], False)):
+            with self.subTest(uses=uses, draft_first=draft_first):
+                writer = self.connect(f"{uses is None}-{draft_first}")
+                save = lambda: writer.add("Menu for 12", draft=True, uses=uses).number
+                with writer.reply():
+                    draft = save() if draft_first else None
+                    lunch = writer.add("Lunch is at 12").number
+                    draft = draft or save()
+                self.fact("Lunch is at 1", [lunch])
+                if uses is None:
+                    self.waits(draft)
+                else:
+                    self.goes_out(draft)
+                    self.assertEqual(len(self.owner.unlisted_changes(draft)), 1)
+
     def test_a_new_fact_that_changes_nothing_does_not_hold_the_draft(self):
         with self.writer.reply():
             self.writer.add("Lunch is at 12")
@@ -657,17 +673,6 @@ class NotCaught(Story):
         day = claude.add("The meeting is on Tuesday").number
         claude.open(claude.add("The meeting is on Thursday", [day]).number)
         self.goes_out(claude.add("Agenda for Tuesday").number)
-
-    def test_a_new_fact_saved_after_the_draft_in_the_same_reply(self):
-        for uses in (None, []):
-            with self.subTest(uses=uses):
-                writer = self.connect("no-list" if uses is None else "list")
-                with writer.reply():
-                    draft = writer.add("Menu for 12", draft=True, uses=uses).number
-                    lunch = writer.add("Lunch is at 12").number
-                self.fact("Lunch is at 1", [lunch])
-                self.goes_out(draft)
-                self.assertEqual(self.owner.unlisted_changes(draft), [])
 
     def test_a_fact_another_jobs_note_left_out_and_the_drafts_reply_changes_first(self):
         dock = self.fact("Pallets leave dock 2")

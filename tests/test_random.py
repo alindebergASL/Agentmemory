@@ -15,13 +15,13 @@ class Plain:
         self.order, self.author, self.labels = [], {}, {}
         self.sources, self.replaced, self.notice = {}, {}, {}
         self.job, self.drafts = {}, set()
-        self.unread, self.unlisted = {}, {}
+        self.unread, self.unlisted, self.beside = {}, {}, {}
 
     def put(self, n, who, labels, sources=(), job=None):
         self.order.append(n)
         self.author[n], self.labels[n], self.sources[n] = who, set(labels), set(sources)
         self.replaced[n], self.job[n] = [], job
-        self.unread[n], self.unlisted[n] = set(), set()
+        self.unread[n], self.unlisted[n], self.beside[n] = set(), set(), set()
 
     def sees(self, who, n):
         return self.labels[n] <= ACCESS[who] and n not in self.notice
@@ -67,13 +67,28 @@ class Plain:
         return set() if n in read or not self.olds(n) else {n}.union(
             *(self.missed(old, read) for old in self.olds(n)))
 
-    def news(self, n):
-        """Whatever took the place of, or took back, anything under this."""
-        under, todo = {n}, [n]
+    def under(self, *starts):
+        """These and all that their writers relied on, later facts of the same reply included."""
+        under, todo = set(starts), list(starts)
         while todo:
-            new = self.sources[todo.pop()] - under
+            n = todo.pop()
+            new = (self.sources[n] | self.beside[n]) - under
             under |= new
             todo += new
+        return under
+
+    def known(self, n):
+        return self.sources[n] | self.beside[n] | self.unlisted[n]
+
+    def saved_after(self, fact, earlier, listed):
+        """A fact saved after these, by the same reply, whose writer knew it all along."""
+        for n in earlier:
+            if fact != n and fact not in self.known(n) | self.changed(self.known(n), n):
+                (self.unlisted if n in listed else self.beside)[n].add(fact)
+
+    def news(self, n):
+        """Whatever took the place of, or took back, anything under this."""
+        under = self.under(n)
         newer = {k for k in self.order if k in under or self.before(k) & under}
         return (newer | {self.notice[k] for k in newer if k in self.notice}) - under
 
@@ -86,7 +101,14 @@ class Plain:
         return sources, both(self.stands, known) - sources, both(self.missed, listed | known)
 
     def changes(self, n):
-        return self.changed(self.sources[n], n)
+        found = self.changed(self.sources[n], n)
+        if self.beside[n]:
+            under = self.under(*self.beside[n]) - {n}
+            for s in under:
+                new = (set() if self.redone(s) else self.ends(s, skip=n)) | (
+                    {self.notice[s]} if s in self.notice else set())
+                found |= new - under - self.sources[n] - {n}
+        return found
 
     def changed(self, sources, n=None):
         found = set()
@@ -139,7 +161,7 @@ class RandomHistories(unittest.TestCase):
                     read |= late[0]
                     session[3:] = reply, late = None, None
                 else:
-                    session[3:] = reply, late = s.reply(), (set(), opened | plain.own(job))
+                    session[3:] = reply, late = s.reply(), (set(), opened | plain.own(job), [], set())
                     reply.__enter__()
             visible = [n for n in plain.order if plain.sees(who, n)]
             pick = lambda: rnd.choice(visible[-8:])
@@ -185,14 +207,18 @@ class RandomHistories(unittest.TestCase):
                 named, credit = mine & set(olds), read if in_order else mine & opened
                 known = (late[1] if reply else opened) | plain.own(job)
                 if reply:       # what this reply changed, the rest of it may not have taken in
-                    credit = credit - ((known - late[1]) & plain.changed(late[1]))
+                    credit = credit - ((known - late[1]) & plain.changed(
+                        late[1] | (set(olds) | (uses or set())) - (known - late[1])))
                 sources, unlisted, unread = plain.basis(
                     known, opened,
-                    set().union(*(credit - plain.news(c) | plain.sources[c] for c in same)) if repeat
+                    set().union(*(credit - plain.news(c) | plain.sources[c] | plain.beside[c]
+                                  for c in same)) if repeat
                     else named.union(credit, *(plain.unread[n] for n in named)),
                     set(olds), uses)
+                for c in same if repeat else ():    # the same again does not take in what changed
+                    unlisted = unlisted - plain.changed(plain.known(c), c)
                 labels = carried.union(*(plain.labels[k] for k in olds))
-                keep = repeat and not same & plain.notice.keys() and any((c in plain.drafts) == draft and sources <= plain.sources[c] | {c} and labels <= plain.labels[c]
+                keep = repeat and not same & plain.notice.keys() and any((c in plain.drafts) == draft and sources <= plain.sources[c] | plain.beside[c] | {c} and labels <= plain.labels[c]
                            and all(old == c or c in plain.replaced[old] for old in olds) for c in same)
                 try:
                     added = s.add(text, olds, draft=draft, uses=uses)
@@ -205,6 +231,7 @@ class RandomHistories(unittest.TestCase):
                 self.assertEqual(added.new, not keep)
                 if keep:
                     self.assertEqual({n}, same)
+                    plain.unlisted[n] |= unlisted - {n}
                 else:
                     stands = {c for c in same if plain.state(c) in ("current", "on hold")}
                     plain.put(n, who, labels.union(*(plain.labels[c] for c in same)), sources | same, job)
@@ -215,6 +242,11 @@ class RandomHistories(unittest.TestCase):
                         plain.replaced[old].append(n)
                     if draft:
                         plain.drafts.add(n)
+                if reply:
+                    if not draft:
+                        plain.saved_after(n, late[2], late[3])
+                    late[2].append(n)
+                    (late[3].discard if uses is None else late[3].add)(n)
                 read.add(n)
                 self.assertEqual(added.state, plain.state(n))
                 self.unasked((*added.closest, *added.held.entries), plain, carried)

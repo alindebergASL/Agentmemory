@@ -109,9 +109,10 @@ use the same `Memory` are refused.
   list, a fact left off it does not hold the draft; the owner is only warned.
 - Memory knows when an entry was saved, not when it was written. Give each connection its own session. If
   a model can ask for several calls in one reply, carry them out inside `with session.reply():`, so
-  that what one of them opens or changes does not count as read by the others, whichever comes first. A
-  draft saved in one reply before a new fact is not linked to that fact, with or without a list: a later
-  change to the fact neither holds the draft nor shows a warning.
+  that what one of them opens or changes does not count as read by the others, whichever comes first.
+  All the new facts of one reply count for everything else it saved, in any order. So two unrelated notes
+  saved together without lists each go on hold when the other changes. What was saved by a version
+  without this rule stays as it was, and a program that still runs such a version does not apply it.
 - With Claude connected as above, nothing shows what it had read when it wrote something. A change made
   elsewhere and opened in the conversation clears a hold only at a second look: Claude saves, is told that the
   entry is on hold, and saves again as replacing it. So a rewrite after a correction takes two saves,

@@ -309,6 +309,110 @@ class Releases(unittest.TestCase):
                              job.add("Another quote at 5", draft=True).number]
                 self.assertTrue(all(map(self.released, later)))
 
+    def test_a_rewrite_does_not_know_a_change_to_what_the_old_draft_used(self):
+        for listed, draft_first in itertools.product((False, True), repeat=2):
+            with self.subTest(listed=listed, draft_first=draft_first):
+                name = f"{listed}-{draft_first}"
+                other, job = (self.memory.session("planner", f"{who}-{name}") for who in ("other", "job"))
+                seven = other.add(f"Meet at 7 {name}").number
+                old = other.add(f"Join us at 7 {name}", draft=True, uses=[seven]).number
+                new = []
+
+                def rewrite():
+                    new.append(job.add(f"Do join us at 7 {name}", [old], draft=True,
+                                       uses=[old] if listed else None).number)
+                with job.reply():       # it opens both only now, so it has read neither
+                    job.open(old)
+                    job.open(seven)
+                    nine = lambda: job.add(f"Meet at 9 {name}", [seven])
+                    for call in (rewrite, nine) if draft_first else (nine, rewrite):
+                        call()
+                self.assertFalse(self.released(new[0]))
+                with job.reply():
+                    new.append(job.add(f"Join us at 9 {name}", new[:1], draft=True).number)
+                self.assertTrue(self.released(new[1]))
+
+    def one_reply(self, name, order):
+        """A total, the fee under it and a dock plan with a list, saved by one reply in this order."""
+        job, saved = self.memory.session("planner", name), {}
+        with job.reply():
+            for what in order:
+                saved[what] = job.add(f"{what} {name}", uses=[] if what == "dock" else None,
+                                      draft=what == "dock").number
+        return job, saved
+
+    def test_facts_saved_by_one_reply_count_the_same_in_any_order(self):
+        for order in itertools.permutations(("total", "fee", "dock")):
+            for uses in (True, False):
+                with self.subTest(order=order, uses=uses):
+                    name = "-".join(order) + f"-{uses}"
+                    _, saved = self.one_reply(name, order)
+                    later = self.memory.session("planner", f"later-{name}")
+                    later.open(saved["total"])
+                    quote = later.add(f"Quote {name}", draft=True,
+                                      uses=[saved["total"]] if uses else None).number
+                    self.assertTrue(self.released(quote))
+                    told = self.owner.add(f"new fee {name}", [saved["fee"]])
+                    self.assertFalse(self.released(quote))
+                    self.assertLessEqual({saved["total"], quote}, {e.number for e in told.held.entries})
+                    self.assertLessEqual({saved["total"], quote}, {e.number for e in self.owner.held()})
+                    self.assertTrue(self.released(saved["dock"]))       # it gave a list
+                    self.assertEqual(len(self.owner.unlisted_changes(saved["dock"])), 1)
+                    later.open(told.number)
+                    total = later.add(f"new total {name}", [saved["total"]]).number
+                    self.assertTrue(self.released(total))
+                    self.owner.withdraw(told.number)
+
+    def test_a_later_reply_is_not_linked(self):
+        with self.job.reply():
+            menu = self.job.add("Lunch menu").number
+        with self.job.reply():
+            fee = self.job.add("Freight fee is 4").number
+        self.fact("Freight fee is 5", [fee])
+        self.assertTrue(self.released(menu))
+
+    def test_a_repeat_gives_back_the_entry_and_keeps_every_warning(self):
+        for repeat_first in (True, False):
+            with self.subTest(repeat_first=repeat_first):
+                name = f"repeat-{repeat_first}"
+                dock = self.fact(f"dock 2 {name}")
+                job = self.memory.session("planner", name)
+                with job.reply():
+                    job.open(dock)
+                save = lambda: job.add(f"Charge 4 {name}", draft=True, uses=[]).number
+                with job.reply():
+                    quote = save()
+                three = self.owner.add(f"dock 3 {name}", [dock]).number
+                with job.reply():
+                    job.open(three)
+                fee = []
+                for _ in range(2):      # and the whole reply once more
+                    with job.reply():
+                        note = lambda: fee.append(job.add(f"Freight 4 {name}").number)
+                        for call in (save, note) if repeat_first else (note, save):
+                            call()
+                    self.assertEqual(save(), quote)
+                self.assertEqual(*fee)
+                five = self.owner.add(f"Freight 5 {name}", [fee[0]]).number
+                self.assertTrue(self.released(quote))
+                self.assertEqual([(was.number, now.number) for was, now in self.owner.unlisted_changes(quote)],
+                                 [(dock, three), (fee[0], five)])
+
+    def test_a_file_from_before_these_links_opens_and_gets_them(self):
+        old = self.job.add("Freight fee is 4").number
+        quote = self.job.add("Quote at 4", draft=True).number
+        self.fact("Freight fee is 5", [old])
+        self.memory.db.execute("drop table beside")
+        again = Memory(self.path)
+        self.addCleanup(again.close)
+        self.assertEqual(again.owner().open(quote)[0].state, "on hold")
+        job = again.session("planner", "new")
+        with job.reply():
+            total = job.add("Total is 14").number
+            fee = job.add("Fee is 4").number
+        again.owner().add("Fee is 5", [fee])
+        self.assertEqual(again.owner().open(total)[0].state, "on hold")
+
     def test_a_new_fact_does_not_hold_a_draft_from_the_same_reply(self):
         self.job.open(self.fact("Freight fee is 4"))
         with self.job.reply():

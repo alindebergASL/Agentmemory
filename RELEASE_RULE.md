@@ -63,8 +63,6 @@ leaves out the fee. The owner changes the fee to 5.
 
 - A change nobody recorded, such as one only mentioned in chat, or saved without saying what it replaces.
 - A fact only seen in search results, not opened, unless the draft lists it.
-- A new fact saved after the draft in the same reply, with or without a list. When that fact changes
-  later, the draft does not wait and no warning shows.
 - A fact that a note from another job left off its list, if the reply that saves the draft changes that
   fact first. No warning shows.
 - A mistake fixed only in a draft. Work that copied it is not told.
