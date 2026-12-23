@@ -86,6 +86,10 @@ def _add(session, text, replaces=(), uses=None):      # a program may offer its 
     reply = f"Saved as #{added.number}." if added.new else f"Already saved as #{added.number}."
     if added.state == "on hold":
         reply += f"\nBut {added.why}." + _recheck(added.number)
+    elif added.state == "unconfirmed":
+        reply = (f"Saved as #{added.number}, but only the owner can change what they wrote, so they are"
+                 " asked to confirm it. Until then the old entry stands. For work based on the change,"
+                 f" list #{added.number} in uses.")
     elif added.state != "current":
         reply += f"\nBut it was since {added.state} {added.why}."
     reply += on_hold(added.held)
