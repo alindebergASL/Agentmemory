@@ -167,6 +167,26 @@ class Programs(unittest.TestCase):
         self.assertEqual(self.rests_on(other), "nothing")
 
     @needs_mcp
+    def test_claude_has_to_open_its_own_correction_because_calls_may_overlap(self):
+        self.owner("connect")
+
+        async def talk():
+            async with self.client("claude") as c:
+                async def call(name, **arguments):
+                    return (await c.call_tool(name, arguments)).content[0].text
+                four = self.number(await call("add", text="The fee is 4"))
+                await call("open", number=four)
+                five = self.number(await call("add", text="The fee is 5", replaces=[four]))
+                late = await call("add", text="Quote at 4")
+                self.assertIn("This is on hold", late)
+                await call("open", number=five)
+                quote = await call("add", text="Quote at 5", replaces=[self.number(late)])
+                self.assertNotIn("on hold", quote)
+                self.assertIn("replaced by", await call("add", text="Quote at 4"))
+
+        asyncio.run(talk())
+
+    @needs_mcp
     def test_connect_prints_settings_that_work(self):
         from mcp import Client, StdioServerParameters
         from mcp.client.stdio import stdio_client

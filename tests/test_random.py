@@ -15,11 +15,13 @@ class Plain:
         self.order, self.author, self.labels = [], {}, {}
         self.sources, self.replaced, self.notice = {}, {}, {}
         self.job, self.drafts = {}, set()
+        self.unread, self.unlisted = {}, {}
 
     def put(self, n, who, labels, sources=(), job=None):
         self.order.append(n)
         self.author[n], self.labels[n], self.sources[n] = who, set(labels), set(sources)
         self.replaced[n], self.job[n] = [], job
+        self.unread[n], self.unlisted[n] = set(), set()
 
     def sees(self, who, n):
         return self.labels[n] <= ACCESS[who] and n not in self.notice
@@ -32,19 +34,70 @@ class Plain:
         return found
 
     def redone(self, n):
-        return n in self.drafts and all(self.redone(r) for r in self.replaced[n])
+        later, todo = set(), [n]
+        while todo:
+            later.update(new := self.replaced[todo.pop()])
+            todo += new
+        return n in self.drafts and all(r in self.drafts and self.labels[r] <= self.labels[n]
+                                        for r in later if r not in self.notice or self.ends(r))
 
-    def own(self, n, job):
-        return {c for c in self.changes(n) if self.job[c] is job}
+    def change(self, n):
+        return n in self.notice.values() or any(n in new for new in self.replaced.values())
+
+    def own(self, job):
+        """What the job saved: its facts and changes. Not its drafts."""
+        return {n for n in self.order if self.job[n] is job and n not in self.drafts}
+
+    def olds(self, n):
+        """What this took the place of, or took back."""
+        return {old for old, new in self.replaced.items() if n in new} | {
+            old for old, notice in self.notice.items() if notice == n}
+
+    def before(self, n):
+        olds = {old for old, new in self.replaced.items() if n in new}
+        return olds.union(*map(self.before, olds))
+
+    def stands(self, n, read):
+        """What to rest on for this: itself if it was read, or else what it changed."""
+        if n in read or not self.olds(n):
+            return {n}
+        return set().union(*(self.stands(old, read) for old in self.olds(n)))
+
+    def missed(self, n, read):
+        return set() if n in read or not self.olds(n) else {n}.union(
+            *(self.missed(old, read) for old in self.olds(n)))
+
+    def news(self, n):
+        """Whatever took the place of, or took back, anything under this."""
+        under, todo = {n}, [n]
+        while todo:
+            new = self.sources[todo.pop()] - under
+            under |= new
+            todo += new
+        newer = {k for k in self.order if k in under or self.before(k) & under}
+        return (newer | {self.notice[k] for k in newer if k in self.notice}) - under
+
+    def basis(self, known, opened, read, olds, uses):
+        """What new words rest on, what else was read, and the changes not known to be read."""
+        listed = olds | (known if uses is None else uses)
+        read = read | {n for n in olds - opened if not listed & self.before(n)}
+        both = lambda what, of: set().union(*(what(n, read) for n in of))
+        sources = both(self.stands, listed)
+        return sources, both(self.stands, known) - sources, both(self.missed, listed | known)
 
     def changes(self, n):
+        return self.changed(self.sources[n], n)
+
+    def changed(self, sources, n=None):
         found = set()
-        for s in self.sources[n]:
-            here = (set() if self.redone(s) else self.ends(s, skip=n)) | ({self.notice[s]} if s in self.notice else set())
-            found |= here
-            if not here or n in self.replaced[s]:
+        for s in sources:
+            ends = set() if self.redone(s) else self.ends(s, skip=n)
+            found |= ends | ({self.notice[s]} if s in self.notice else set())
+            if not ends or n in self.replaced[s]:
                 found |= self.changes(s)
-        return found - self.sources[n] - {n}
+        found |= {old for old, new in self.replaced.items()
+                  if n in new and old not in sources and self.before(old) & sources}
+        return found - sources - {n}
 
     def state(self, n):
         if n in self.notice:
@@ -68,12 +121,26 @@ class RandomHistories(unittest.TestCase):
         owner = m.owner()
         for who, labels in ACCESS.items():
             owner.allow(who, labels)
-        jobs = {}
+        jobs, states = {}, {}
         for step in range(35):
+            held = None
             who = rnd.choice("aabbc")
             if (who not in jobs) or rnd.random() < .3:
-                jobs[who] = (m.session(who), set(), set(), [])
-            s, opened, carried, written = jobs[who]
+                jobs[who] = (f"job{step}", set(), set(), [], [])
+            job, opened, carried, written, sessions = jobs[who]
+            if not sessions or rnd.random() < .1:   # connected again, or twice at once
+                in_order = rnd.random() < .7
+                sessions.append([m.session(who, job, in_order=in_order), in_order, set(), None, None])
+            session = rnd.choice(sessions)
+            s, in_order, read, reply, late = session
+            if rnd.random() < .2:       # a reply with several calls begins, or ends
+                if reply:
+                    reply.__exit__(None, None, None)
+                    read |= late[0]
+                    session[3:] = reply, late = None, None
+                else:
+                    session[3:] = reply, late = s.reply(), (set(), opened | plain.own(job))
+                    reply.__enter__()
             visible = [n for n in plain.order if plain.sees(who, n)]
             pick = lambda: rnd.choice(visible[-8:])
             action = rnd.choice(["owner", "open", "open", "open", "add", "add", "replace", "replace", "again",
@@ -85,6 +152,7 @@ class RandomHistories(unittest.TestCase):
                 n = pick()
                 entry, near = s.open(n)
                 opened.add(n)
+                (late[0] if reply else read).add(n)
                 carried |= plain.labels[n]
                 self.unasked(near, plain, carried)
             elif action == "find":
@@ -99,47 +167,75 @@ class RandomHistories(unittest.TestCase):
                     continue
                 notice = m.db.execute("select number from entry order by id desc").fetchone()[0]
                 plain.put(notice, "?", plain.labels[n] | (carried if by is s else set()),
-                          job=s if by is s else None)
+                          job=job if by is s else None)
                 plain.notice[n] = notice
                 if by is s:
+                    read.add(notice)
                     self.unasked(held.entries, plain, carried)
             else:
                 again = action == "again" and written
                 olds = [pick()] if action == "replace" or again and rnd.random() < .5 else []
                 text = rnd.choice(written)[0] if again else f"word note {step}"
                 draft = rnd.random() < .5
+                uses = {pick() for _ in range(rnd.randrange(3))} if rnd.random() < .3 else None
+                same = {w for t, w in written if t == text and w == max(
+                    (w for t, w in written if t == text), key=plain.order.index)}
+                repeat = same and all(c in plain.replaced[old] for old in olds for c in same)
+                mine = {n for n in plain.order if plain.job[n] is job}
+                named, credit = mine & set(olds), read if in_order else mine & opened
+                known = (late[1] if reply else opened) | plain.own(job)
+                if reply:       # what this reply changed, the rest of it may not have taken in
+                    credit = credit - ((known - late[1]) & plain.changed(late[1]))
+                sources, unlisted, unread = plain.basis(
+                    known, opened,
+                    set().union(*(credit - plain.news(c) | plain.sources[c] for c in same)) if repeat
+                    else named.union(credit, *(plain.unread[n] for n in named)),
+                    set(olds), uses)
+                labels = carried.union(*(plain.labels[k] for k in olds))
+                keep = repeat and not same & plain.notice.keys() and any((c in plain.drafts) == draft and sources <= plain.sources[c] | {c} and labels <= plain.labels[c]
+                           and all(old == c or c in plain.replaced[old] for old in olds) for c in same)
                 try:
-                    added = s.add(text, olds, draft=draft)
+                    added = s.add(text, olds, draft=draft, uses=uses)
                 except NotAllowed:
-                    n = olds[0]
-                    self.assertTrue(plain.author[n] == "owner" or plain.ends(n)
-                                    or n in plain.notice.values())
+                    self.assertTrue(any(
+                        plain.author[n] == "owner" or plain.ends(n) or n in plain.notice.values()
+                        for n in olds))
                     continue
-                n, sources = added.number, opened | set(olds)
-                labels = carried.union(*(plain.labels[old] for old in olds))
-                same = [w for t, w in written if t == text][-1:]
-                copy = {w for w in same if plain.sees(who, w)
-                        and plain.state(w) in ("current", "on hold")}
-                sources = sources.union(*(plain.own(c, s) for c in copy))
-                labels = labels.union(*(plain.labels[o] for c in copy for o in plain.own(c, s)))
-                keep = any((c in plain.drafts) == draft and sources <= plain.sources[c] | {c} and labels <= plain.labels[c]
-                           and all(old == c or c in plain.replaced[old] for old in olds) for c in copy)
+                n = added.number
                 self.assertEqual(added.new, not keep)
                 if keep:
-                    self.assertEqual({n}, copy)
+                    self.assertEqual({n}, same)
                 else:
-                    plain.put(n, who, labels.union(*(plain.labels[c] for c in copy)), sources | copy, s)
+                    stands = {c for c in same if plain.state(c) in ("current", "on hold")}
+                    plain.put(n, who, labels.union(*(plain.labels[c] for c in same)), sources | same, job)
+                    plain.unread[n], plain.unlisted[n] = unread, unlisted
+                    carried |= plain.labels[n]
                     written.append((text, n))
-                    for old in {*olds, *copy}:
+                    for old in {*olds, *stands}:
                         plain.replaced[old].append(n)
                     if draft:
                         plain.drafts.add(n)
-                    while own := plain.own(n, s):
-                        plain.sources[n] |= own
-                        plain.labels[n] = plain.labels[n].union(*(plain.labels[c] for c in own))
+                read.add(n)
                 self.assertEqual(added.state, plain.state(n))
                 self.unasked((*added.closest, *added.held.entries), plain, carried)
-            self.compare(m, owner, plain, seen_states)
+                by, held = s, added.held
+            before, states = states, self.compare(m, owner, plain, seen_states)
+            if held:        # whoever made a change is told of all the work it put on hold
+                now = {n for n in before if (before[n], states[n]) == ("current", "on hold")
+                       and (by is not s or plain.sees(who, n))}
+                self.assertLessEqual(len(now), held.total)
+                if held.total == len(held.entries):
+                    self.assertLessEqual(now, {e.number for e in held.entries})
+        for n in rnd.sample(plain.order, 5):    # a change taken back leaves no trace
+            if states[n] in ("current", "on hold"):
+                change = owner.add("word fact undone", [n])
+                now = {k for k in states if k != n and states[k] == "current"
+                       and owner.open(k)[0].state == "on hold"}
+                self.assertLessEqual(len(now), change.held.total)
+                if change.held.total == len(change.held.entries):
+                    self.assertLessEqual(now, {e.number for e in change.held.entries})
+                owner.withdraw(change.number)
+                self.assertEqual({k: owner.open(k)[0].state for k in states}, states)
         for who in ACCESS:
             s = m.session(who)
             for n in plain.order:
@@ -160,11 +256,14 @@ class RandomHistories(unittest.TestCase):
             self.assertEqual(e.text.startswith("(limited"), not plain.labels[e.number] <= carried)
 
     def compare(self, m, owner, plain, seen_states):
+        states = {}
         with m._tx():
             for i, n in m.db.execute("select id, number from entry").fetchall():
                 state = m._state("owner", i)[0]
                 self.assertEqual((state, m._labels(i)), (plain.state(n), plain.labels[n]))
                 seen_states[state] = seen_states.get(state, 0) + 1
+                states[n] = state
+        return states
 
 
 if __name__ == "__main__":
