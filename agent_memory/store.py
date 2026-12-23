@@ -29,6 +29,11 @@ create table if not exists link(       -- the child is always the newer entry
   primary key(child, parent, kind), check(child > parent)) without rowid;
 create index if not exists link_parent on link(parent, kind);
 create index if not exists entry_job on entry(author, job);
+create table if not exists draft(entry integer primary key);  -- work to hand over, not a fact
+create table if not exists aside(      -- what the writer of an entry had read but did not list
+  entry integer not null, other integer not null,       -- as used, and changes it may not have read
+  kind text not null check(kind in ('unlisted', 'unread')),
+  primary key(entry, other, kind)) without rowid;
 create table if not exists access(who text primary key, labels text not null);
 create table if not exists opened(who text, job text, entry integer,
   primary key(who, job, entry)) without rowid;
@@ -48,9 +53,17 @@ create trigger if not exists link_fixed before update on link
   begin select raise(abort, 'links are never edited'); end;
 create trigger if not exists link_kept before delete on link
   begin select raise(abort, 'links are never deleted'); end;
+create trigger if not exists draft_fixed before update on draft
+  begin select raise(abort, 'drafts are never edited'); end;
+create trigger if not exists draft_kept before delete on draft
+  begin select raise(abort, 'drafts are never deleted'); end;
+create trigger if not exists aside_fixed before update on aside
+  begin select raise(abort, 'links are never edited'); end;
+create trigger if not exists aside_kept before delete on aside
+  begin select raise(abort, 'links are never deleted'); end;
 """
 
-TABLES = {"entry", "limits", "link", "access", "opened", "carried", "words"}
+TABLES = {"entry", "limits", "link", "access", "opened", "carried", "words"}   # in every version
 OWNER = "owner"
 MAX_TEXT = 50_000
 MAX_HELD = 10
@@ -206,15 +219,17 @@ class Memory:
         """Everything the owner can do. Never hand this to an assistant."""
         return Owner(self, OWNER, None, ())
 
-    def session(self, who, job=None, labels=()):
+    def session(self, who, job=None, labels=(), in_order=True):
         """One assistant doing one job. `labels` limit everything it writes in this job.
 
-        Links and limits are gathered per job, so use a new job for each conversation.
+        Links and limits are gathered per job, so use a new job for each conversation. Only
+        this object knows what its writer has read, so keep it for the whole conversation. Pass
+        in_order=False if calls may overlap, so that nothing shows what a text was written after.
         """
         if _name(who).casefold() == OWNER:
             raise NotAllowed("an assistant cannot be the owner")
         session = Session(self, who, _name(job or secrets.token_hex(8)),
-                          tuple(sorted(map(_name, labels))))
+                          tuple(sorted(map(_name, labels))), in_order)
         with self._tx():
             if not set(session.labels) <= self._may(who):
                 raise NotAllowed("an assistant cannot write under a label it does not have")
@@ -314,27 +329,58 @@ class Memory:
                 self._memo["ends", c] = ends
         return set().union(*(self._memo["ends", c] for c in first))
 
+    def _redone(self, i):
+        """Whether this is a draft that only newer drafts, no more limited, took the place of."""
+        if ("redone", i) not in self._memo:
+            # A replacement that was taken back no longer counts, unless another came after it.
+            stand = [n for n in self._reach([i], "replaces", up=False) if n == i
+                     or not self._links(n, "withdraws", up=False) or self._replaced_by(n)]
+            self._memo["redone", i] = all(self._is_draft(n) and self._labels(n) <= self._labels(i)
+                                          for n in stand)
+        return self._memo["redone", i]
+
+    def _is_draft(self, i):
+        return bool(self._ids("select 1 from draft where entry = ?", i))
+
+    def _aside(self, i, kind):
+        return self._ids("select other from aside where entry = ? and kind = ?", i, kind)
+
+    def _drafts_before(self, ids):
+        """These, and the drafts they were done again from: work resting on those may stand still."""
+        seen, todo = set(ids), [i for i in ids if self._is_draft(i)]
+        while todo:
+            for i in self._links(todo.pop(), "replaces", up=True):
+                if i not in seen and self._is_draft(i):
+                    seen.add(i)
+                    todo.append(i)
+        return seen
+
     def _unseen_changes(self, i):
-        """Changes to anything this entry rests on that its writer did not open.
+        """Changes to anything this entry rests on that its writer had not seen.
 
         Returns {the change: the source it changed}. Opening the change and writing
         again is what clears a hold, so a hold cannot be passed on by copying.
+        A draft done again is not a change: what the draft itself rested on still counts.
         """
         for n in sorted(self._reach([i], "rests_on", up=True, done="changes")):  # sources first
-            if ("changes", n) in self._memo:
-                continue
-            sources, found = self._links(n, "rests_on", up=True), {}
-            for s in sources:
-                rewritten = n in self._links(s, "replaces", up=False)
-                changes = {*self._links(s, "withdraws", up=False),
-                           *self._replaced_by(s, apart_from=n)}
-                found.update(dict.fromkeys(changes, s))
-                # A rewrite still rests on whatever the version before it rested on.
-                if rewritten or not changes:
-                    found = {**self._memo["changes", s], **found}
-            self._memo["changes", n] = {c: s for c, s in found.items()
-                                        if c != n and c not in sources}
+            if ("changes", n) not in self._memo:
+                self._memo["changes", n] = self._changes_to(self._links(n, "rests_on", up=True), n)
         return self._memo["changes", i]
+
+    def _changes_to(self, sources, n):
+        """The same, if entry n rested on these."""
+        found = {}
+        for s in sources:
+            rewritten = n in self._links(s, "replaces", up=False)
+            ends = set() if self._redone(s) else self._replaced_by(s, apart_from=n)
+            found.update(dict.fromkeys({*self._links(s, "withdraws", up=False), *ends}, s))
+            # A rewrite, or a source merely taken back, still rests on what was under it.
+            if rewritten or not ends:
+                found = {**self._unseen_changes(s), **found}
+        # Taking the place of a change does not show that its writer had read it.
+        for old in set(self._links(n, "replaces", up=True)).difference(sources):
+            found.update({old: s for s in self._reach([old], "replaces", up=True) if s in sources})
+        return {c: s for c, s in found.items() if c != n and c not in sources}
 
     def _state(self, who, i):
         number = lambda n: self._ids("select number from entry where id = ?", n)[0]
@@ -386,8 +432,24 @@ class Memory:
 class Session:
     """The four commands, for one caller and one job."""
 
-    def __init__(self, memory, who, job, labels):
+    def __init__(self, memory, who, job, labels, in_order=True):
         self.memory, self.who, self.job, self.labels = memory, who, job, labels
+        self._in_order = in_order
+        self._read = set()                  # what its writer has read
+        self._reply = self._before = None   # what this reply opened; what its job knew before it
+
+    @contextmanager
+    def reply(self):
+        """For the program running the assistant: carry out the calls of one reply in here. They
+        were all written before any was answered, so what one opens, the others had not read, and
+        what one changes, the others may not have taken in, whichever is carried out first."""
+        with self.memory._lock:
+            self._reply, self._before = set(), set(self._opened()) | self._own()
+        try:
+            yield
+        finally:
+            self._read |= self._reply
+            self._reply = self._before = None
 
     def _show(self, ids):
         """Cards. Their words count towards the limits on what this job writes next."""
@@ -430,14 +492,21 @@ class Session:
                 near += [r[0] for r in m.db.execute(
                     f"""select e.id from entry e where e.id {side} :i and {SEES} and {LISTED}
                         order by e.id {order} limit 2""", {"i": i, **m._reader(self.who)})]
-            return m._entry(self.who, i), self._mention(sorted(near))
+            found = m._entry(self.who, i), self._mention(sorted(near))
+        (self._read if self._reply is None else self._reply).add(i)
+        return found
 
-    def add(self, text, replaces=(), dated=None):
-        """Save an entry. It rests on everything this job opened and on what it replaces,
-        and keeps the limits of both."""
-        return self._add(text, replaces, dated, None)
+    def add(self, text, replaces=(), dated=None, draft=False, uses=None):
+        """Save an entry. It rests on what it replaces and on everything this job opened or
+        saved, and keeps their limits. If the writer lists what the text is based on, `uses`
+        stands in for that everything. A change its writer had not read puts it on hold. The same
+        words again are the same save, unless they replace the first: that is a second look.
 
-    def _add(self, text, replaces, dated, labels):
+        For the program running the assistant: `draft` marks work to hand over. What else the job
+        saves does not rest on it, and doing it again puts no other work on hold."""
+        return self._add(text, replaces, dated, None, draft, uses)
+
+    def _add(self, text, replaces, dated, labels, draft=False, uses=None):
         m, text = self.memory, _plain(text)
         with m._tx():
             olds = [m._find_id(self.who, n) for n in dict.fromkeys(replaces)]
@@ -456,15 +525,21 @@ class Session:
                     raise NotAllowed(f"#{e.number} is already replaced {e.why}. Replace that instead.")
             if labels is None:
                 labels = self._writable(self._limits().union(*map(m._labels, olds)))
-            sources = {*self._opened(), *olds} if self.who != OWNER else set()
-            new = copy is None or not self._covers(copy, sources, olds, labels)
+            again = copy is not None and set(olds) <= set(m._links(copy, "replaces", up=True))
+            if uses is not None:
+                uses = {m._find_id(self.who, n) for n in uses}
+            sources, unlisted, unread = self._sources(olds, uses, copy if again else None)
+            new = (not again or bool(m._links(copy, "withdraws", up=False))
+                   or not self._covers(copy, sources, olds, labels, draft))
             i = self._put(text, dated) if new else copy
             asked = bool(olds)
             if new:
                 # What is saved never changes, not even its links or limits: others may have
                 # read it already. So saying more about a copy means taking its place.
                 if copy is not None:
-                    olds, sources = list({*olds, copy}), sources | {copy}
+                    if m._state(self.who, copy)[0] in ("current", "on hold"):
+                        olds = list({*olds, copy})
+                    sources = sources | {copy}
                     labels = labels | m._labels(copy)
                 m.db.executemany("insert into limits(entry, label) values(?, ?)",
                                  [(i, label) for label in labels])
@@ -472,37 +547,101 @@ class Session:
                                  [(i, s) for s in sources])
                 m.db.executemany("insert into link values(?, ?, 'replaces')",
                                  [(i, old) for old in olds])
+                m.db.executemany("insert into aside values(?, ?, ?)",
+                                 [*((i, s, "unlisted") for s in unlisted),
+                                  *((i, c, "unread") for c in unread)])
+                if draft:
+                    m.db.execute("insert into draft values(?)", (i,))
+                if self.who != OWNER:       # what the job writes next may repeat this
+                    m.db.executemany("insert or ignore into carried values(?, ?, ?)",
+                                     [(self.who, self.job, label) for label in labels])
                 m._memo.clear()
-            held = self._now_held(m._reach(olds, "rests_on", up=False) - {i, *olds})
+            held = self._now_held(m._reach(before := m._drafts_before(olds), "rests_on", up=False)
+                                  - {i, *before})
             closest = []
             if new and not asked:
                 near = [n for n in m._search(self.who, text, 16)
                         if n != i and not m._replaced_by(n)]
                 closest = self._mention(near[:5])
             e = m._entry(self.who, i, card=True)
-            return Added(e.number, new, e.state, e.why, held, tuple(closest))
+            saved = Added(e.number, new, e.state, e.why, held, tuple(closest))
+        self._read.add(i)
+        return saved
+
+    def _sources(self, olds, uses, copy):
+        """What an entry saved now rests on, what its writer had read but did not list, and the
+        changes among them that it may not have read when it wrote this. In place of such a change
+        stands what it changed, so the change puts the entry on hold."""
+        m = self.memory
+        if self.who == OWNER:
+            return set(), set(), set()
+        opened = set(self._opened())
+        known = (opened if self._before is None else self._before) | self._own()
+        listed = {*olds, *(known if uses is None else uses)}
+        if self._in_order:
+            read = self._read
+        else:       # the job made these changes and has looked at them since
+            read = opened & set(m._ids("select id from entry where author = ? and job = ?",
+                                       self.who, self.job))
+        if self._before is not None and (saved := known - self._before):
+            read = read - (saved & m._changes_to(self._before, None).keys())
+        if copy is None:
+            # Numbers are random, so naming one shows that this was written after it was given
+            # out, and so after everything the job had opened by then.
+            named = [i for i in olds if m._ids("select 1 from entry where id = ? and author = ?"
+                                               " and job = ?", i, self.who, self.job)]
+            read = read.union(named, *(m._aside(i, "unread") for i in named))
+        else:       # the same save again does not show that it takes in what changed under it
+            under = m._reach([copy], "rests_on", up=True)
+            newer = m._reach(under, "replaces", up=False)
+            newer |= {n for i in newer for n in m._links(i, "withdraws", up=False)}
+            read = {*(read - (newer - under)), *m._links(copy, "rests_on", up=True)}
+        # Replacing something seen only as a card is fine if nothing older was used.
+        read |= {i for i in olds if i not in opened
+                 and not listed & (m._reach([i], "replaces", up=True) - {i})}
+        unread = set()
+
+        def settle(todo):
+            settled, todo = set(), set(todo)
+            while todo:
+                i = todo.pop()
+                before = {*m._links(i, "replaces", up=True), *m._links(i, "withdraws", up=True)}
+                if i in read or not before:
+                    settled.add(i)
+                else:
+                    unread.add(i)
+                    todo |= before
+            return settled
+
+        sources = settle(listed)
+        return sources, settle(known) - sources, unread
+
+    def _own(self):
+        """What this job knows without opening it: the facts it saved and the changes it made."""
+        return set(self.memory._ids(
+            """select id from entry e where author = :who and job = :job
+                 and not exists(select 1 from draft where entry = e.id)""",
+            {"who": self.who, "job": self.job}))
 
     def _opened(self):
         return self.memory._ids("select entry from opened where who = ? and job = ?",
                                 self.who, self.job)
 
     def _copy(self, text):
-        """The entry in which this job saved the same text before, if it still stands."""
+        """The entry in which this job last saved the same words, whatever became of it."""
         if self.who == OWNER:
             return None
-        for i in self.memory._ids("select id from entry where author = ? and job = ? and body = ?"
-                                  " and erased is null order by id desc limit 1",
-                                  self.who, self.job, text):
-            if (self.memory._sees(self.who, i)
-                    and self.memory._state(self.who, i)[0] in ("current", "on hold")):
-                return i
-        return None
+        ids = self.memory._ids("select id from entry where author = ? and job = ? and body = ?"
+                               " and erased is null order by id desc limit 1",
+                               self.who, self.job, text)
+        self._writable(set().union(*map(self.memory._labels, ids)))
+        return ids[0] if ids else None
 
-    def _covers(self, i, sources, olds, labels):
+    def _covers(self, i, sources, olds, labels, draft):
         """Whether an entry already has all of these, as when a save is simply repeated."""
         links = self.memory._links
         had = self.memory._ids("select label from limits where entry = ?", i)  # widened or not
-        return (sources <= {i, *links(i, "rests_on", up=True)}
+        return (self.memory._is_draft(i) == draft and sources <= {i, *links(i, "rests_on", up=True)}
                 and set(olds) <= {i, *links(i, "replaces", up=True)} and labels <= set(had))
 
     def _writable(self, labels):
@@ -552,17 +691,43 @@ class Session:
                              [(notice, label) for label in labels])
             m.db.execute("insert into link values(?, ?, 'withdraws')", (notice, i))
             m._memo.clear()
-            return self._now_held(m._reach([i], "rests_on", up=False) - {i})
+            held = self._now_held(m._reach([i], "rests_on", up=False) - {i})
+        self._read.add(notice)
+        return held
+
+    def _changed(self, changes):
+        """(what it was, the change) for each, in full."""
+        m = self.memory
+        return [(m._entry(self.who, source), m._entry(self.who, change))
+                for change, source in sorted(changes.items())
+                if m._sees(self.who, source) and m._sees(self.who, change)]
+
+    def why_held(self, number):
+        """(what it was, the change) for each change that puts an entry on hold."""
+        with self.memory._tx():
+            return self._changed(self.memory._unseen_changes(self.memory._find_id(self.who, number)))
+
+    def unlisted_changes(self, number):
+        """The same for what its writer, or the writer of anything under it, had read and did not
+        list as used. These stop nothing."""
+        m, changes = self.memory, {}
+        with m._tx():
+            i = m._find_id(self.who, number)
+            known = lambda n: {*m._links(n, "rests_on", up=True), *m._aside(n, "unlisted")}
+            for n in m._reach([i], "rests_on", up=True):
+                changes.update(m._changes_to(known(n), n))
+            return self._changed({c: s for c, s in changes.items() if c not in known(i)})
 
     @contextmanager
-    def release(self, number, to=()):
+    def release(self, number, to=(), warn=None):
         """For the program running the assistant: check a piece of work as it goes out.
 
             with session.release(draft, to=["logistics"]) as text:
                 publish(text)
 
         Refuses unless the entry is current and this caller, and everyone in `to`, may
-        still see it. Nothing in the log can change until the block ends, so keep it short.
+        still see it. `warn(was, now)` is called for each of `unlisted_changes`. Nothing in the log can change until the
+        block ends, so keep it short.
         Until then, anything else that uses this Memory from the same thread is refused,
         other tasks on its event loop included; other threads and programs wait.
         """
@@ -575,6 +740,9 @@ class Session:
             for other in to:
                 if not m._sees(other, i):
                     raise NotAllowed(f"{other} may not see #{number}.")
+            if warn:
+                for was, now in self.unlisted_changes(number):
+                    warn(was, now)
             m._releasing = True
             try:
                 yield e.text
@@ -645,7 +813,8 @@ class Owner(Session):
             bodies = dict(m.db.execute("select id, body from entry where erased is null"))
             touched, todo = set(targets), list(targets & bodies.keys())
             while todo:
-                for i in m._ids("select child from link where parent = ?", todo.pop()):
+                for i in m._ids("select child from link where parent = :i union select entry"
+                                " from aside where other = :i", {"i": todo.pop()}):
                     if i not in touched:
                         touched.add(i)
                         todo.append(i)

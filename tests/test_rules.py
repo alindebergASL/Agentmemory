@@ -21,11 +21,11 @@ class Case(unittest.TestCase):
     def mail(self, text, *labels, replaces=()):
         return self.m.session("mail", labels=labels).add(text, replaces).number
 
-    def write(self, text, *sources, who="agent", replaces=()):
+    def write(self, text, *sources, who="agent", replaces=(), draft=False):
         s = self.m.session(who)
         for n in sources:
             s.open(n)
-        return s.add(text, replaces).number
+        return s.add(text, replaces, draft=draft).number
 
     def state(self, number):
         return self.owner.open(number)[0].state
@@ -188,6 +188,175 @@ class Change(Case):
         self.assertIn("on hold", reply)
         self.assertIn(f"see #{b}", reply)
 
+    def test_a_job_knows_the_changes_it_saved_itself(self):
+        a = self.mail("Fee is 4")
+        s = self.m.session("agent")
+        s.open(a)
+        before = s.add("Quote uses 4").number
+        b = s.add("Fee is 5", [a]).number
+        after = s.add("Email quoting 5").number
+        self.assertEqual([self.state(before), self.state(after)], ["on hold", "current"])
+        self.mail("Fee is 6", replaces=[b])
+        self.assertEqual(self.state(after), "on hold")
+
+    def test_taking_back_its_own_change_holds_what_the_job_wrote_after_it(self):
+        a = self.mail("Fee is 4")
+        s = self.m.session("agent")
+        s.open(a)
+        b = s.add("Fee is 5", [a]).number
+        after = s.add("Email quoting 5").number
+        s.withdraw(b)
+        self.assertEqual((self.state(a), self.state(after)), ("current", "on hold"))
+
+    def test_an_old_save_sent_again_after_the_jobs_own_change_stays_on_hold(self):
+        for draft in (False, True):
+            a = self.mail("Fee is 4, office is blue")
+            s = self.m.session("agent", f"job{draft}")
+            s.open(a)
+            first = s.add("Quote uses 4", draft=draft).number
+            b = s.add("Fee is 4, office is green", [a]).number
+            s = self.m.session("agent", f"job{draft}")
+            again = s.add("Quote uses 4", draft=draft)
+            self.assertEqual((again.new, again.number, again.state), (False, first, "on hold"))
+            s.open(b)       # looking at the change and naming the entry is what makes it a check
+            again = s.add("Quote uses 4", draft=draft)
+            self.assertEqual((again.new, again.number, again.state), (False, first, "on hold"))
+            again = s.add("Quote uses 4", [first], draft=draft)
+            self.assertEqual((again.new, again.state), (True, "current"))
+
+    def test_an_old_save_sent_again_after_it_was_replaced_gives_back_the_old_one(self):
+        a = self.mail("Fee is 4")
+        s = self.m.session("agent")
+        s.open(a)
+        first = s.add("Quote uses 4", draft=True).number
+        s.add("Fee is 5", [a])
+        s.add("Quote uses 5", [first], draft=True)
+        again = s.add("Quote uses 4", draft=True)
+        self.assertEqual((again.new, again.number, again.state), (False, first, "replaced"))
+
+    def test_a_job_need_not_open_what_it_saved(self):
+        for draft in (False, True):
+            s = self.m.session("agent")
+            tuesday = s.add("The meeting is on Tuesday").number
+            thursday = s.add("The meeting is on Thursday", [tuesday]).number
+            agenda = s.add("Agenda for Thursday", draft=draft).number
+            self.assertEqual(self.state(agenda), "current")
+            self.owner.add("The meeting is on Friday", [thursday])
+            self.assertEqual(self.state(agenda), "on hold")
+
+    def test_an_entry_rests_on_every_fact_its_job_saved_unless_it_lists_its_own(self):
+        s = self.m.session("agent")
+        fee = s.add("Fee is 4").number
+        lunch = s.add("Lunch is on Friday", uses=[]).number
+        cost = s.add("Goods and freight come to 104").number
+        quote = s.add("Quote uses 4", draft=True).number
+        self.owner.add("Fee is 6", [fee])
+        self.assertEqual([self.state(n) for n in (lunch, cost, quote)], ["current", "on hold", "on hold"])
+
+    def test_an_own_change_passes_on_its_limits(self):
+        a = self.mail("Fee is 4", "supplier")
+        s, reader = self.m.session("agent"), self.m.session("agent")
+        n = s.open(a)[0].number
+        s.add("Fee is 5", [n])
+        self.assertEqual(self.owner.open(s.add("Email quoting 5").number)[0].labels, ("supplier",))
+        self.assertTrue(reader.find("quoting"))
+        with self.assertRaises(NotFound):
+            self.m.session("scheduler").open(s.add("Letter quoting 5").number)
+
+    def test_an_own_change_passes_on_its_limits_when_the_same_is_said_again(self):
+        fee, secret = self.mail("Fee is 4"), self.mail("Margin is 2", "supplier")
+        s = self.m.session("agent")
+        s.open(fee)
+        first = s.add("Quote uses 4").number
+        both = s.add("Fee is 4 and margin is 1", [fee, secret]).number
+        self.assertEqual(s.add("Quote uses 4").state, "on hold")
+        s.open(both)
+        again = s.add("Quote uses 4", [s.add("Quote uses 4").number]).number
+        self.assertEqual(self.state(first), "replaced")
+        self.assertEqual(self.state(again), "current")
+        self.assertEqual(self.owner.open(again)[0].labels, ("supplier",))
+
+    def test_the_same_words_as_a_fact_take_the_place_of_a_draft(self):
+        s = self.m.session("agent")
+        draft = s.add("The quote is 40", draft=True)
+        email = self.write("Email quoting 40", draft.number)
+        self.assertFalse(s.add("The quote is 40", draft=True).new)
+        self.assertTrue(s.add("The quote is 40", [draft.number]).new)
+        self.assertEqual(self.state(email), "on hold")
+
+    def drafts(self):
+        """Two drafts that rest on one fact, the second written after opening the first."""
+        fee, s = self.mail("Fee is 4"), self.m.session("agent")
+        s.open(fee)
+        quote = s.add("Quote uses 4", draft=True).number
+        s = self.m.session("agent")
+        s.open(quote)
+        s.open(fee)
+        return fee, quote, s.add("Email: the fee is 4", draft=True).number
+
+    def test_drafts_done_again_do_not_hold_each_other(self):
+        fee, quote, email = self.drafts()
+        s = self.m.session("agent")
+        s.open(fee)
+        s.add("Fee is 5", [fee])
+        self.assertEqual([self.state(quote), self.state(email)], ["on hold", "on hold"])
+        s.open(quote)
+        s.open(email)
+        quote2 = s.add("Quote uses 5", [quote], draft=True).number
+        email2 = s.add("Email: the fee is 5", [email], draft=True).number
+        note = s.add("Told the customer about the new fee").number
+        self.assertEqual([self.state(n) for n in (quote2, email2, note)], ["current"] * 3)
+        later = self.m.session("agent")
+        later.open(quote2)
+        later.add("Quote uses 5. Thanks!", [quote2], draft=True)
+        self.assertEqual(self.state(email2), "current")
+
+    def test_taking_back_a_held_draft_and_saving_it_again_does_not_clear_the_hold(self):
+        fee, quote, _ = self.drafts()
+        self.mail("Fee is 5", replaces=[fee])
+        s = self.m.session("agent")
+        s.open(quote)
+        s.withdraw(quote)
+        self.assertEqual(s.add("Quote uses 4, tidied", draft=True).state, "on hold")
+
+    def test_a_draft_done_again_does_not_hide_a_changed_fact(self):
+        fee, quote, email = self.drafts()
+        fee2 = self.mail("Fee is 5", replaces=[fee])
+        s = self.m.session("agent")
+        s.open(fee2)
+        s.add("Quote uses 5", [quote], draft=True)
+        self.assertEqual(self.state(email), "on hold")
+        copied = self.write("Letter: the fee is 4", quote)
+        self.assertEqual(self.state(copied), "on hold")
+        self.assertIn(f"#{fee2}", self.why(copied))
+
+    def test_redoing_a_draft_holds_other_work_when_a_fact_or_the_owner_replaces_it(self):
+        _, quote, email = self.drafts()
+        self.owner.add("The quote is cancelled", [quote])
+        self.assertEqual(self.state(email), "on hold")
+        _, quote, email = self.drafts()
+        self.write("The quote is cancelled", quote, replaces=[quote])
+        self.assertEqual(self.state(email), "on hold")
+
+    def test_a_draft_done_again_under_a_new_limit_holds_other_work(self):
+        _, quote, email = self.drafts()
+        secret = self.mail("Margin is 2", "supplier")
+        self.write("Quote uses 4!", quote, replaces=[quote], draft=True)
+        self.assertEqual(self.state(email), "current")
+        _, quote, email = self.drafts()
+        self.write("Quote uses 4!", quote, secret, replaces=[quote], draft=True)
+        self.assertEqual(self.state(email), "on hold")
+
+    def test_cancelling_a_draft_done_again_reports_the_work_and_can_be_undone(self):
+        _, quote, email = self.drafts()
+        quote2 = self.write("Quote uses 4!", quote, replaces=[quote], draft=True)
+        cancelled = self.owner.add("The quote is cancelled", [quote2])
+        self.assertEqual([e.number for e in cancelled.held.entries], [email])
+        self.assertEqual([e.number for e in self.owner.held()], [email])
+        self.owner.withdraw(cancelled.number)
+        self.assertEqual([self.state(n) for n in (quote2, email)], ["current", "current"])
+        self.assertFalse(self.owner.held())
+
     def test_long_lists_of_held_work_are_cut_short(self):
         a = self.mail("Fee is 4")
         for i in range(25):
@@ -273,8 +442,8 @@ class Change(Case):
     def test_a_correction_in_words_already_read_still_holds_the_work(self):
         s = self.m.session("mail")
         tuesday = s.add("The meeting is on Tuesday").number
-        thursday = s.add("The meeting is on Thursday").number
-        lunch = s.add("Lunch is on Friday").number
+        thursday = s.add("The meeting is on Thursday", uses=[]).number
+        lunch = s.add("Lunch is on Friday", uses=[]).number
         agenda = self.write("Agenda for Tuesday", tuesday, thursday)
         other = self.write("Order lunch for Friday", lunch)
         right = s.add("The meeting is on Thursday", [tuesday])
@@ -306,7 +475,8 @@ class Change(Case):
         first, second = s.add("Quote at 4"), s.add("Quote at 4")
         self.assertEqual((second.number, second.new, second.state), (first.number, False, "on hold"))
         s.open(b)
-        third = s.add("Quote at 4")
+        self.assertFalse(s.add("Quote at 4").new)
+        third = s.add("Quote at 4", [first.number])
         self.assertEqual((third.new, third.state, self.state(first.number)), (True, "current", "replaced"))
 
     def test_same_text_again_rests_on_what_was_opened_since(self):
