@@ -15,9 +15,8 @@ changes only when the owner decides so.
   reply both saves a draft with no list and changes a fact, the draft waits for a later reply, whichever
   came first.
 - **Only warns.** Something the assistant had opened or saved in that job has changed, but the draft, or a
-  note behind it, did not list it. Or a correction made in the draft's own reply was later taken back.
-  You see the old and new words in `drafts` and when you approve, and you can still approve. The
-  warning cannot tell a forgotten fact from one that does not matter.
+  note behind it, did not list it. You see the old and new words in `drafts` and when you approve,
+  and you can still approve. The warning cannot tell a forgotten fact from one that does not matter.
 - **Says nothing.** See "What it does not catch". Approving also does not ask who the draft is for, so
   check that yourself if it is based on something private.
 

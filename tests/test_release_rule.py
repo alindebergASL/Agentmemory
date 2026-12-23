@@ -315,9 +315,19 @@ class OneReply(Story):
                 else:
                     self.goes_out(quote)
                     self.assertEqual(len(self.owner.unlisted_changes(quote)), 1)
-                self.owner.withdraw(five)       # taken back: the quote may still say 5
-                self.goes_out(quote)
-                self.assertEqual([was.text for was, _ in self.owner.unlisted_changes(quote)], ["The fee is 5"])
+                self.owner.withdraw(five)       # and the quote may say 5
+                if uses is None:
+                    self.waits(quote)
+                else:
+                    self.goes_out(quote)
+                    self.assertEqual([was.text for was, _ in self.owner.unlisted_changes(quote)],
+                                     ["The fee is 5"])
+
+    def test_the_correction_is_later_taken_back(self):
+        for writer, draft in self.both_orders(self.correct):
+            [(_, nine)] = self.owner.why_held(draft)
+            self.owner.withdraw(nine.number)
+            self.waits(draft)       # it may say 9
 
     def draft_before_fact(self, uses, earlier=False):
         """A draft, and a fact saved after it: in the same reply, or in the next one."""

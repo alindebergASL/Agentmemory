@@ -359,12 +359,20 @@ class Releases(unittest.TestCase):
                             pass
                 self.assertEqual(list(map(self.released, drafts)), [False, True])
                 self.assertEqual(len(self.owner.unlisted_changes(drafts[1])), 1)
-                if made:    # the draft may say 4 or 5, so it goes out with a warning at 4 again
+                if made:    # the drafts may say 4 or 5, so taking the 5 back does not settle it
                     self.owner.withdraw(made[0])
-                    self.assertTrue(all(map(self.released, drafts)))
-                    for draft in drafts:
-                        [(was, _)] = self.owner.unlisted_changes(draft)
-                        self.assertEqual(was.number, made[0])
+                    self.assertEqual(list(map(self.released, drafts)), [False, True])
+                    [(was, _)] = self.owner.unlisted_changes(drafts[1])
+                    [(held, notice)] = self.owner.why_held(drafts[0])
+                    self.assertEqual({was.number, held.number}, {made[0]})
+                    with job.reply():       # the same words again settle nothing either
+                        job.open(notice.number)
+                    with job.reply():
+                        self.assertEqual(job.add("Total 104", draft=True).number, drafts[0])
+                    self.assertFalse(self.released(drafts[0]))
+                    with job.reply():
+                        again = job.add("Total 104", drafts[:1], draft=True).number
+                    self.assertTrue(self.released(again))
 
     def test_a_correction_in_place_of_one_that_its_reply_took_back_is_current(self):
         four = self.job.add("Freight is 4").number
@@ -377,6 +385,17 @@ class Releases(unittest.TestCase):
             quote = other.add("Quote at 4", draft=True).number
         self.assertEqual(six.state, "current")
         self.assertFalse(self.released(quote))
+
+    def test_a_change_beside_one_note_is_not_taken_as_known_by_work_built_on_it(self):
+        dock = self.job.add("The load uses dock 2").number
+        with self.job.reply():
+            note = self.job.add("Trucks go to dock 2").number
+            self.job.withdraw(dock)
+        later = self.memory.session("planner", "later")
+        with later.reply():
+            plan = later.add("Plan for the trucks", draft=True).number
+            later.add("The plan follows the truck note", uses=[note])
+        self.assertFalse(self.released(plan))
 
     def one_reply(self, name, order):
         """A total, the fee under it and a dock plan with a list, saved by one reply in this order."""

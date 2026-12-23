@@ -67,18 +67,18 @@ class Plain:
         return set() if n in read or not self.olds(n) else {n}.union(
             *(self.missed(old, read) for old in self.olds(n)))
 
-    def under(self, *starts):
+    def under(self, *starts, unread=False):
         """These and all that their writers relied on, later facts of the same reply included."""
         under, todo = set(starts), list(starts)
         while todo:
             n = todo.pop()
-            new = (self.sources[n] | self.beside[n]) - under
+            new = (self.sources[n] | self.beside[n] - (set() if unread else self.unread[n])) - under
             under |= new
             todo += new
         return under
 
     def known(self, n):
-        return self.sources[n] | self.beside[n] | self.unlisted[n]
+        return self.sources[n] | self.beside[n] - self.unread[n] | self.unlisted[n]
 
     def facts_changed(self, saved):
         return set().union(*(self.olds(n) for n in saved)) - self.drafts
@@ -89,9 +89,12 @@ class Plain:
             for fact in (*sorted(self.facts_changed([last]) - {n}, key=self.order.index), last):
                 if fact == n or fact in self.known(n):
                     continue
-                kind = (self.unread if fact in self.changed(self.known(n), n)
-                        else self.unlisted if n in listed else self.beside)
-                kind[n].add(fact)
+                if fact in self.changed(self.known(n), n):
+                    self.unread[n].add(fact)
+                elif n in listed:
+                    self.unlisted[n].add(fact)
+                if n not in listed:
+                    self.beside[n].add(fact)
 
     def news(self, n):
         """Whatever took the place of, or took back, anything under this."""
@@ -110,8 +113,8 @@ class Plain:
     def changes(self, n):
         found = self.changed(self.sources[n], n)
         if self.beside[n]:
-            under = self.under(*self.beside[n]) - {n}
-            for s in under:
+            under = self.under(*self.beside[n] - self.unread[n])
+            for s in self.under(*self.beside[n], unread=True) - {n}:
                 new = (set() if self.redone(s) else self.ends(s, skip=n)) | (
                     {self.notice[s]} if s in self.notice else set())
                 found |= new - under - self.sources[n] - {n}
@@ -215,15 +218,17 @@ class RandomHistories(unittest.TestCase):
                 mine = {n for n in plain.order if plain.job[n] is job}
                 named, credit = mine & set(olds), read if in_order else mine & opened
                 known = (late[1] if reply else opened) | plain.own(job)
+                own = set()
                 if reply:       # what this reply changed, the rest of it may not have taken in
                     new = known - late[1]
                     old = {n for n in plain.facts_changed(new) if not plain.before(n) & set(olds)}
                     known |= old
+                    own = new | old
                     credit = (credit | old - plain.changed(late[1])) - (new & plain.changed(
                         (late[1] | old | set(olds) | (uses or set())) - new))
                 sources, unlisted, unread = plain.basis(
                     known, opened,
-                    set().union(*(credit - plain.news(c) | plain.sources[c] | plain.beside[c]
+                    set().union(*(credit - plain.news(c) | plain.sources[c] | plain.beside[c] - plain.unread[c]
                                   for c in same)) if repeat
                     else named.union(credit, *(plain.unread[n] for n in named)),
                     set(olds), uses)
@@ -243,6 +248,7 @@ class RandomHistories(unittest.TestCase):
                 self.assertEqual(added.new, not keep)
                 if keep:
                     self.assertEqual({n}, same)
+                    plain.unread[n] |= unread & own
                     plain.unlisted[n] |= unlisted - {n}
                 else:
                     stands = {c for c in same if plain.state(c) in ("current", "on hold")}
@@ -254,6 +260,8 @@ class RandomHistories(unittest.TestCase):
                         plain.replaced[old].append(n)
                     if draft:
                         plain.drafts.add(n)
+                if uses is None:
+                    plain.beside[n] |= unread & own
                 if reply:
                     if not draft:
                         plain.saved_after(n, late[2], late[3])
