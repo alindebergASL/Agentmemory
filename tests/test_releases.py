@@ -440,6 +440,25 @@ class Releases(unittest.TestCase):
                     last = max("none", "empty", key=order.index)
                     self.assertFalse(self.released(saved[last]))
 
+    def test_the_owner_can_check_and_release_in_one_step(self):
+        """LeanAgent compares what the owner was shown with what stands now, and releases, inside
+        one reply() of the owner. Nobody else can write in between."""
+        four = self.fact("Freight is 4")
+        self.job.open(four)
+        quote = self.job.add("Quote", draft=True, uses=[]).number
+        self.owner.add("Freight is 5", [four])
+        other = Memory(self.path)
+        self.addCleanup(other.close)
+        other.db.execute("pragma busy_timeout = 1")
+        with self.owner.reply():
+            with self.assertRaises(sqlite3.OperationalError):
+                other.owner().add("Freight is 6", [four])
+            self.assertEqual(self.owner.open(quote)[0].state, "current")
+            self.assertEqual(self.owner.why_held(quote), [])
+            self.assertEqual(len(self.owner.unlisted_changes(quote)), 1)
+            with self.owner.release(quote) as text:
+                self.assertEqual(text, "Quote")
+
     def test_a_reply_is_saved_as_a_whole_or_not_at_all(self):
         four = self.fact("Freight is 4")
         self.job.open(four)

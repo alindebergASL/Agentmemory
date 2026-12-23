@@ -682,6 +682,12 @@ class Session:
         changed = {i for i in set().union(*map(self._changed_by, saved))
                    if not m._reach([i], "replaces", up=True) & set(olds) - {i}}
         known |= changed
+        if copy is not None:    # what has changed since under anything its writer relied on or knew
+            newer = m._reach(m._walk([copy], m._known), "replaces", up=False)
+            newer |= {n for i in newer for n in m._links(i, "withdraws", up=False)}
+            # To have read a change since is no reason for the same words to rest on it.
+            known -= {i for i in newer - m._known(copy) - saved - changed
+                      if m._links(i, "replaces", up=True) or m._links(i, "withdraws", up=True)}
         listed = {*olds, *(known if uses is None else uses)}
         if self._in_order:
             read = self._read
@@ -698,9 +704,7 @@ class Session:
                                                " and job = ?", i, self.who, self.job)]
             read = read.union(named, *(m._aside(i, "unread") for i in named))
         else:       # the same save again does not show that it takes in what changed under it
-            newer = m._reach(m._under([copy]), "replaces", up=False)
-            newer |= {n for i in newer for n in m._links(i, "withdraws", up=False)}
-            read = read - newer | m._known(copy).difference(m._aside(copy, "unlisted"))
+            read = read - newer | {*m._links(copy, "rests_on", up=True), *m._beside(copy)}
         # Replacing something seen only as a card is fine if nothing older was used.
         read |= {i for i in olds if i not in opened
                  and not listed & (m._reach([i], "replaces", up=True) - {i})}
