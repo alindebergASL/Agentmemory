@@ -315,11 +315,10 @@ class Memory:
                 f"select {there} from link where {here} = ? and kind = ?", i, kind)
         return self._memo[key]
 
-    def _under(self, starts, unread=False):
-        """These and everything their writers relied on, but the changes they may not have read
-        only if asked. What one reply saved can lead back to itself."""
-        return self._walk(starts, lambda i: {*self._links(i, "rests_on", up=True),
-                                             *self._beside(i, unread)})
+    def _under(self, starts):
+        """These and everything their writers relied on, but not the changes they may not have read.
+        What one reply saved can lead back to itself."""
+        return self._walk(starts, lambda i: {*self._links(i, "rests_on", up=True), *self._beside(i)})
 
     def _above(self, starts):
         """These and everything that relies on them."""
@@ -334,10 +333,10 @@ class Memory:
             todo += new
         return seen
 
-    def _beside(self, i, unread=False):
-        """What else its reply knew: later facts and, if asked, changes made by the reply itself."""
+    def _beside(self, i):
+        """What else its reply knew: later facts, but not the changes made by the reply itself."""
         beside = set(self._links(i, "beside", up=True))
-        return beside.difference(self._aside(i, "unread")) if beside and not unread else beside
+        return beside.difference(self._aside(i, "unread")) if beside else beside
 
     def _reach(self, starts, kind, up, done=None):
         """Everything linked to these. Goes no further where `done` is already worked out."""

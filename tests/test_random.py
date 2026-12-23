@@ -68,12 +68,12 @@ class Plain:
         return set() if n in read or not self.olds(n) else {n}.union(
             *(self.missed(old, read) for old in self.olds(n)))
 
-    def under(self, *starts, unread=False):
+    def under(self, *starts):
         """These and all that their writers relied on, later facts of the same reply included."""
         under, todo = set(starts), list(starts)
         while todo:
             n = todo.pop()
-            new = (self.sources[n] | self.beside[n] - (set() if unread else self.unread[n])) - under
+            new = (self.sources[n] | self.beside[n] - self.unread[n]) - under
             under |= new
             todo += new
         return under
