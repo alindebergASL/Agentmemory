@@ -704,7 +704,7 @@ class Session:
                                                " and job = ?", i, self.who, self.job)]
             read = read.union(named, *(m._aside(i, "unread") for i in named))
         else:       # the same save again does not show that it takes in what changed under it
-            read = read - newer | {*m._links(copy, "rests_on", up=True), *m._beside(copy)}
+            read = read - newer | m._known(copy).difference(m._aside(copy, "unread"))
         # Replacing something seen only as a card is fine if nothing older was used.
         read |= {i for i in olds if i not in opened
                  and not listed & (m._reach([i], "replaces", up=True) - {i})}

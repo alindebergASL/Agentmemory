@@ -248,7 +248,7 @@ class RandomHistories(unittest.TestCase):
                     known -= {k for k in plain.news(c) - plain.known(c) - own if plain.olds(k)}
                 sources, unlisted, unread = plain.basis(
                     known, opened,
-                    set().union(*(credit - plain.news(c) | plain.sources[c] | plain.beside[c] - plain.unread[c]
+                    set().union(*(credit - plain.news(c) | plain.known(c) - plain.unread[c]
                                   for c in same)) if repeat
                     else named.union(credit, *(plain.unread[n] for n in named)),
                     set(olds), uses)
