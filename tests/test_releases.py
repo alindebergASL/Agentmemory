@@ -332,6 +332,40 @@ class Releases(unittest.TestCase):
                     new.append(job.add(f"Join us at 9 {name}", new[:1], draft=True).number)
                 self.assertTrue(self.released(new[1]))
 
+    def test_a_draft_does_not_know_a_change_its_reply_makes_to_a_fact_first_read_there(self):
+        """In all orders of opening the fact, or not opening it, changing it and writing."""
+        orders = [*itertools.permutations(("open", "change", "write")),
+                  ("change", "write"), ("write", "change")]
+        for number, (order, how) in enumerate(itertools.product(orders, ("correct", "withdraw"))):
+            with self.subTest(order=order, how=how):
+                fee = self.memory.session("planner", f"fee{number}").add(f"Freight is 4 ({number})").number
+                job, drafts, made = self.memory.session("planner", f"job{number}"), [], []
+
+                def write():
+                    drafts.append(job.add("Total 104", draft=True).number)
+                    drafts.append(job.add("Total 104 with a list", draft=True, uses=[]).number)
+
+                def change():
+                    if how == "withdraw":
+                        job.withdraw(fee)
+                    else:
+                        made.append(job.add(f"Freight is 5 ({number})", [fee]).number)
+                calls = {"open": lambda: job.open(fee), "change": change, "write": write}
+                with job.reply():
+                    for call in order:
+                        try:
+                            calls[call]()
+                        except NotFound:        # it was just withdrawn
+                            pass
+                self.assertEqual(list(map(self.released, drafts)), [False, True])
+                self.assertEqual(len(self.owner.unlisted_changes(drafts[1])), 1)
+                if made:    # the draft may say 4 or 5, so it goes out with a warning at 4 again
+                    self.owner.withdraw(made[0])
+                    self.assertTrue(all(map(self.released, drafts)))
+                    for draft in drafts:
+                        [(was, _)] = self.owner.unlisted_changes(draft)
+                        self.assertEqual(was.number, made[0])
+
     def one_reply(self, name, order):
         """A total, the fee under it and a dock plan with a list, saved by one reply in this order."""
         job, saved = self.memory.session("planner", name), {}

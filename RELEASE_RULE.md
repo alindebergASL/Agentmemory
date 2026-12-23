@@ -12,11 +12,12 @@ changes only when the owner decides so.
 - **Stops.** You cannot approve a draft when a fact it lists has changed, or a fact behind one of those,
   or behind the draft it replaces. It stays stopped until the assistant reads the change and then, in a
   later reply, does the draft again. With no list, everything opened or saved in that job counts. If one
-  reply both saves a draft with no list and changes a fact the job had opened or saved, the draft
-  waits for a later reply, whichever came first.
+  reply both saves a draft with no list and changes a fact, the draft waits for a later reply, whichever
+  came first.
 - **Only warns.** Something the assistant had opened or saved in that job has changed, but the draft, or a
-  note behind it, did not list it. You see the old and new words in `drafts` and when you approve,
-  and you can still approve. The warning cannot tell a forgotten fact from one that does not matter.
+  note behind it, did not list it. Or a correction made in the draft's own reply was later taken back.
+  You see the old and new words in `drafts` and when you approve, and you can still approve. The
+  warning cannot tell a forgotten fact from one that does not matter.
 - **Says nothing.** See "What it does not catch". Approving also does not ask who the draft is for, so
   check that yourself if it is based on something private.
 
@@ -63,7 +64,5 @@ leaves out the fee. The owner changes the fee to 5.
 
 - A change nobody recorded, such as one only mentioned in chat, or saved without saying what it replaces.
 - A fact only seen in search results, not opened, unless the draft lists it.
-- A fact that a note from another job left off its list, if the reply that saves the draft changes that
-  fact first. No warning shows.
 - A mistake fixed only in a draft. Work that copied it is not told.
 - A draft that lists the right fact and gets it wrong. Reading it is still the owner's job.

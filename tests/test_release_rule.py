@@ -296,6 +296,29 @@ class OneReply(Story):
                     self.goes_out(draft)
                     self.assertEqual(len(self.owner.unlisted_changes(draft)), 1)
 
+    def test_a_fact_the_job_had_not_read_before_that_reply(self):
+        """Not even when a note from another job, which the draft uses, left the fact off its list."""
+        dock = self.fact("Pallets leave dock 2")
+        helper = self.memory.session("helper", "costs")
+        fee = helper.add("The fee is 4").number
+        total = helper.add("The total is 14", uses=[dock]).number
+        for uses in (None, [total]):
+            with self.subTest(uses=uses):
+                writer = self.connect(f"quote-{uses is None}")
+                with writer.reply():
+                    writer.open(total)
+                with writer.reply():
+                    five = writer.add("The fee is 5", [fee]).number
+                    quote = writer.add("Quote at 14", draft=True, uses=uses).number
+                if uses is None:
+                    self.waits(quote)
+                else:
+                    self.goes_out(quote)
+                    self.assertEqual(len(self.owner.unlisted_changes(quote)), 1)
+                self.owner.withdraw(five)       # taken back: the quote may still say 5
+                self.goes_out(quote)
+                self.assertEqual([was.text for was, _ in self.owner.unlisted_changes(quote)], ["The fee is 5"])
+
     def draft_before_fact(self, uses, earlier=False):
         """A draft, and a fact saved after it: in the same reply, or in the next one."""
         writer = self.connect(f"{uses is None}-{earlier}")
@@ -707,19 +730,6 @@ class NotCaught(Story):
         day = claude.add("The meeting is on Tuesday").number
         claude.open(claude.add("The meeting is on Thursday", [day]).number)
         self.goes_out(claude.add("Agenda for Tuesday").number)
-
-    def test_a_fact_another_jobs_note_left_out_and_the_drafts_reply_changes_first(self):
-        dock = self.fact("Pallets leave dock 2")
-        fee = self.writer.add("The fee is 4").number
-        total = self.writer.add("The total is 14", uses=[dock]).number
-        other = self.connect("quote")
-        with other.reply():
-            other.open(total)
-        with other.reply():
-            other.add("The fee is 5", [fee])
-            quote = other.add("Quote at 14", draft=True, uses=[total]).number
-        self.goes_out(quote)
-        self.assertEqual(self.owner.unlisted_changes(quote), [])
 
     def test_a_mistake_fixed_only_in_a_draft(self):
         _, agenda = self.agenda()

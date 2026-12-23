@@ -612,19 +612,28 @@ class Session:
             self._saved[i] = uses is not None
         return saved
 
+    def _changed_by(self, i):
+        """The facts that an entry replaced or took back. Whoever wrote it knew them."""
+        m = self.memory
+        return {old for kind in ("replaces", "withdraws") for old in m._links(i, kind, up=True)
+                if not m._is_draft(old)}
+
     def _link_earlier(self, i):
-        """The writer of a reply knew this fact when it wrote what the reply saved before it. So a
-        change to the fact counts there as it does where the fact came first: it holds what gave
-        no list, and warns about the rest. Returns what it can hold."""
+        """The writer of a reply knew this fact, and what it changes, when it wrote what the reply
+        saved before it. So they count there as they do where they came first: a change to them
+        holds what gave no list, and warns about the rest. Returns what it can hold."""
         m, linked = self.memory, set()
         for n, listed in self._saved.items():
-            known = m._known(n)
-            # A fact that itself changes what the entry relied on must go on counting as a change.
-            if n != i and i not in known and i not in m._changes_to(known, n):
-                if listed:
-                    m.db.execute("insert into aside values(?, ?, 'unlisted')", (n, i))
+            for fact in (*sorted(self._changed_by(i) - {n}), i):
+                known = m._known(n)
+                if fact == n or fact in known:
+                    continue
+                if fact in m._changes_to(known, n):     # it must go on counting as a change
+                    m.db.execute("insert or ignore into aside values(?, ?, 'unread')", (n, fact))
+                elif listed:
+                    m.db.execute("insert into aside values(?, ?, 'unlisted')", (n, fact))
                 else:
-                    m.db.execute("insert into beside values(?, ?)", (n, i))
+                    m.db.execute("insert into beside values(?, ?)", (n, fact))
                     linked.add(n)
                 m._memo.clear()
         return linked
@@ -638,14 +647,18 @@ class Session:
             return set(), set(), set()
         opened = set(self._opened())
         known = (opened if self._before is None else self._before) | self._own()
+        saved = set() if self._before is None else known - self._before
+        named = set().union(*map(self._changed_by, saved))
+        known |= named
         listed = {*olds, *(known if uses is None else uses)}
         if self._in_order:
             read = self._read
         else:       # the job made these changes and has looked at them since
             read = opened & set(m._ids("select id from entry where author = ? and job = ?",
                                        self.who, self.job))
-        if self._before is not None and (saved := known - self._before):
-            read = read - (saved & m._changes_to(self._before | listed - saved, None).keys())
+        if saved:
+            read = read | (named - m._changes_to(self._before, None).keys())
+            read -= saved & m._changes_to((self._before | named | listed) - saved, None).keys()
         if copy is None:
             # Numbers are random, so naming one shows that this was written after it was given
             # out, and so after everything the job had opened by then.
@@ -757,7 +770,8 @@ class Session:
                              [(notice, label) for label in labels])
             m.db.execute("insert into link values(?, ?, 'withdraws')", (notice, i))
             m._memo.clear()
-            held = self._now_held(m._under([i], up=False) - {i})
+            linked = self._link_earlier(notice)
+            held = self._now_held(m._under({i, *linked}, up=False) - {i})
         self._read.add(notice)
         return held
 
@@ -775,12 +789,15 @@ class Session:
 
     def unlisted_changes(self, number):
         """The same for what its writer, or the writer of anything under it, had read and did not
-        list as used. These stop nothing."""
+        list as used, or may not have read. These stop nothing."""
         m, changes = self.memory, {}
         with m._tx():
             i = m._find_id(self.who, number)
             for n in m._under([i]):
                 changes.update(m._changes_to(m._known(n), n))
+                # It may have been written with a change in mind that was taken back since.
+                changes.update({notice: c for c in m._aside(n, "unread")
+                                for notice in m._links(c, "withdraws", up=False)})
             return self._changed({c: s for c, s in changes.items() if c not in m._known(i)})
 
     @contextmanager

@@ -80,11 +80,18 @@ class Plain:
     def known(self, n):
         return self.sources[n] | self.beside[n] | self.unlisted[n]
 
-    def saved_after(self, fact, earlier, listed):
-        """A fact saved after these, by the same reply, whose writer knew it all along."""
+    def facts_changed(self, saved):
+        return set().union(*(self.olds(n) for n in saved)) - self.drafts
+
+    def saved_after(self, last, earlier, listed):
+        """The writer of a reply knew this, and what it changes, when it wrote these before it."""
         for n in earlier:
-            if fact != n and fact not in self.known(n) | self.changed(self.known(n), n):
-                (self.unlisted if n in listed else self.beside)[n].add(fact)
+            for fact in (*sorted(self.facts_changed([last]) - {n}, key=self.order.index), last):
+                if fact == n or fact in self.known(n):
+                    continue
+                kind = (self.unread if fact in self.changed(self.known(n), n)
+                        else self.unlisted if n in listed else self.beside)
+                kind[n].add(fact)
 
     def news(self, n):
         """Whatever took the place of, or took back, anything under this."""
@@ -192,6 +199,8 @@ class RandomHistories(unittest.TestCase):
                           job=job if by is s else None)
                 plain.notice[n] = notice
                 if by is s:
+                    if reply:
+                        plain.saved_after(notice, late[2], late[3])
                     read.add(notice)
                     self.unasked(held.entries, plain, carried)
             else:
@@ -207,8 +216,11 @@ class RandomHistories(unittest.TestCase):
                 named, credit = mine & set(olds), read if in_order else mine & opened
                 known = (late[1] if reply else opened) | plain.own(job)
                 if reply:       # what this reply changed, the rest of it may not have taken in
-                    credit = credit - ((known - late[1]) & plain.changed(
-                        late[1] | (set(olds) | (uses or set())) - (known - late[1])))
+                    new = known - late[1]
+                    old = plain.facts_changed(new)
+                    known |= old
+                    credit = (credit | old - plain.changed(late[1])) - (new & plain.changed(
+                        (late[1] | old | set(olds) | (uses or set())) - new))
                 sources, unlisted, unread = plain.basis(
                     known, opened,
                     set().union(*(credit - plain.news(c) | plain.sources[c] | plain.beside[c]
