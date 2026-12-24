@@ -571,7 +571,7 @@ class Session:
         held = self.memory._held(self.who, ids)
         return Held(tuple(self._mention(held[::-1][:MAX_HELD])), len(held))
 
-    def find(self, text, count=10):
+    def find(self, text, count=20):
         with self.memory._tx():
             return self._show(self.memory._search(self.who, text, count))
 
