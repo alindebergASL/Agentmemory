@@ -38,6 +38,9 @@ create table if not exists beside(     -- facts saved after this entry, by the s
   child integer not null, parent integer not null,      -- knew them, so their changes count too
   primary key(child, parent)) without rowid;
 create index if not exists beside_parent on beside(parent);
+create table if not exists asks(       -- a change to an owner's entry that waits for the owner's yes
+  entry integer not null, target integer not null, primary key(entry, target)) without rowid;
+create index if not exists asks_target on asks(target);
 create table if not exists access(who text primary key, labels text not null);
 create table if not exists opened(who text, job text, entry integer,
   primary key(who, job, entry)) without rowid;
@@ -65,6 +68,10 @@ create trigger if not exists aside_fixed before update on aside
   begin select raise(abort, 'links are never edited'); end;
 create trigger if not exists aside_kept before delete on aside
   begin select raise(abort, 'links are never deleted'); end;
+create trigger if not exists asks_fixed before update on asks
+  begin select raise(abort, 'questions are never edited'); end;
+create trigger if not exists asks_kept before delete on asks
+  begin select raise(abort, 'questions are never deleted'); end;
 create trigger if not exists beside_fixed before update on beside
   begin select raise(abort, 'links are never edited'); end;
 create trigger if not exists beside_kept before delete on beside
@@ -111,12 +118,22 @@ class Entry:
     number: int
     dated: str
     author: str
-    state: str            # current, replaced, on hold, withdrawn, withdrawal or erased
+    state: str            # current, unconfirmed, replaced, on hold, withdrawn, withdrawal or erased
     why: str              # what changed, naming only entries this reader may see
     text: str
     labels: tuple = ()    # these three are filled in for the owner only
     rests_on: tuple = ()
     replaces: tuple = ()
+
+
+@dataclass(frozen=True)
+class Question:
+    """A change to the owner's own entries that an assistant asks the owner to confirm."""
+    number: int
+    text: str             # what would stand if the owner says yes
+    was: tuple            # the owner's entries it would replace
+    author: str
+    job: str
 
 
 @dataclass(frozen=True)
@@ -134,6 +151,10 @@ class Added:
     why: str
     held: Held
     closest: tuple        # nearest current entries, in case this one replaces one of them
+
+
+class _Undo(Exception):
+    """Raised to leave a step without saving it."""
 
 
 def _now():
@@ -227,17 +248,19 @@ class Memory:
         """Everything the owner can do. Never hand this to an assistant."""
         return Owner(self, OWNER, None, ())
 
-    def session(self, who, job=None, labels=(), in_order=True):
+    def session(self, who, job=None, labels=(), in_order=True, asks=False):
         """One assistant doing one job. `labels` limit everything it writes in this job.
 
         Links and limits are gathered per job, so use a new job for each conversation. Only
         this object knows what its writer has read, so keep it for the whole conversation. Pass
         in_order=False if calls may overlap, so that nothing shows what a text was written after.
+        With asks=True, replacing an entry of the owner's is not refused but becomes a question,
+        for a program that puts Owner.questions() in front of the owner.
         """
         if _name(who).casefold() == OWNER:
             raise NotAllowed("an assistant cannot be the owner")
         session = Session(self, who, _name(job or secrets.token_hex(8)),
-                          tuple(sorted(map(_name, labels))), in_order)
+                          tuple(sorted(map(_name, labels))), in_order, asks)
         with self._tx():
             if not set(session.labels) <= self._may(who):
                 raise NotAllowed("an assistant cannot write under a label it does not have")
@@ -456,6 +479,11 @@ class Memory:
                     name = f"#{number(source)}" if self._sees(who, source) else "a source"
                     return "on hold", f"{name} was {verb}, see #{number(change)}"
             return "on hold", "a source changed in a way you may not see; ask the owner"
+        if targets := self._ids("select target from asks where entry = ?", i):
+            return "unconfirmed", f"would replace {shown(targets)} if the owner says yes"
+        if waiting := [n for n in self._ids("select entry from asks where target = ?", i)
+                       if self._sees(who, n) and self._state(who, n)[0] == "unconfirmed"]:
+            return "current", f"but the owner is asked whether {shown(waiting)} replaces it"
         return "current", ""
 
     def _entry(self, who, i, card=False):
@@ -488,12 +516,13 @@ class Memory:
 class Session:
     """The four commands, for one caller and one job."""
 
-    def __init__(self, memory, who, job, labels, in_order=True):
+    def __init__(self, memory, who, job, labels, in_order=True, asks=False):
         self.memory, self.who, self.job, self.labels = memory, who, job, labels
-        self._in_order = in_order
+        self._in_order, self._asks = in_order, asks
         self._read = set()                  # what its writer has read
         self._reply = self._before = None   # what this reply opened; what its job knew before it
         self._saved = {}                    # what this reply saved, and whether it gave a list
+        self._asked = set()                 # the questions this reply raised
 
     @contextmanager
     def reply(self):
@@ -516,7 +545,7 @@ class Session:
         finally:
             self._read = read
             self._reply = self._before = None
-            self._saved = {}
+            self._saved, self._asked = {}, set()
 
     def _show(self, ids):
         """Cards. Their words count towards the limits on what this job writes next."""
@@ -571,7 +600,42 @@ class Session:
 
         For the program running the assistant: `draft` marks work to hand over. What else the job
         saves does not rest on it, and doing it again puts no other work on hold."""
+        if self._asks and not draft:
+            with self.memory._tx():
+                if asked := self._ask(text, replaces, dated, uses):
+                    return asked
+                return self._add(text, replaces, dated, None, draft, uses)
         return self._add(text, replaces, dated, None, draft, uses)
+
+    def _ask(self, text, replaces, dated, uses):
+        """If this would replace something of the owner's: save it as a question instead. The
+        owner's entry stands until the owner says yes. Rewording a question asks it anew."""
+        m, targets, own = self.memory, {}, []
+        for number in replaces:
+            i = m._find_id(self.who, number)
+            e = m._entry(self.who, i, card=True)
+            if e.author == OWNER:
+                if e.state in ("withdrawal", "replaced"):
+                    raise NotAllowed(f"#{number} is {e.state} {e.why}. Replace what stands now instead.")
+                targets[number] = i
+            else:
+                own.append(number)
+                if e.state == "unconfirmed":
+                    targets |= {m._entry(self.who, t, card=True).number: t for t in
+                                m._ids("select target from asks where entry = ?", i)}
+        if not targets:
+            return None
+        added = self._add(text, own, dated, None, uses=[*targets, *(uses or ())])
+        i = m._find_id(self.who, added.number)
+        m.db.executemany("insert or ignore into asks values(?, ?)", [(i, t) for t in targets.values()])
+        # What the same reply saved was written before the owner could answer, as with any change.
+        m.db.executemany("insert or ignore into aside values(?, ?, 'unread')",
+                         [(n, i) for n in self._saved if n != i])
+        if self._reply is not None:
+            self._asked.add(i)
+        m._memo.clear()
+        e = m._entry(self.who, i, card=True)
+        return replace(added, state=e.state, why=e.why, closest=())
 
     def _add(self, text, replaces, dated, labels, draft=False, uses=None):
         m, text = self.memory, _plain(text)
@@ -624,6 +688,8 @@ class Session:
             m.db.executemany("insert or ignore into aside values(?, ?, 'unlisted')",
                              [(i, s) for s in unlisted - {i}])
             m.db.executemany("insert or ignore into aside values(?, ?, 'unread')", [(i, c) for c in own])
+            m.db.executemany("insert or ignore into aside values(?, ?, 'unread')",
+                             [(i, c) for c in self._asked - {i}])
             if uses is None:
                 m.db.executemany("insert or ignore into beside values(?, ?)", [(i, c) for c in own])
             m._memo.clear()
@@ -875,6 +941,72 @@ class Owner(Session):
         Give an empty list to let every assistant see it."""
         return self._add(text, replaces, dated,
                          None if labels is None else set(map(_name, labels)))
+
+    def questions(self):
+        """The changes to the owner's entries that wait for a yes or no, oldest first. One whose
+        entry the owner has changed since is no longer asked."""
+        m = self.memory
+        with m._tx():
+            asked = []
+            for i in m._ids("select distinct entry from asks order by entry"):
+                if m._state(OWNER, i)[0] == "unconfirmed":
+                    number, text, who, job = m.db.execute(
+                        "select number, body, author, job from entry where id = ?", (i,)).fetchone()
+                    was = m._ids("select target from asks where entry = ? order by target", i)
+                    asked.append(Question(number, text, tuple(m._entry(OWNER, t) for t in was), who, job))
+            return asked
+
+    def answer(self, number, yes, text=None):
+        """Settle a question. Yes puts the new words, or the owner's own `text`, in the place of the
+        old entry, as the owner's. No takes the question back. Work resting on whichever is wrong
+        goes on hold. Returns the number of the owner's new entry, or None."""
+        m = self.memory
+        with m._tx():
+            [q] = [q for q in self.questions() if q.number == number] or [None]
+            if q is None:
+                raise NotAllowed(f"#{number} is not a question that waits for an answer.")
+            if not yes:
+                self.withdraw(number, "The owner said no to this change.")
+                return None
+            text = q.text if text is None else text
+            new = self.add(text, [*(w.number for w in q.was), number]).number
+            if text == q.text:
+                # Whoever had read the question had read these very words, so the answer is no news.
+                i, g = m._find_id(OWNER, number), m._find_id(OWNER, new)
+                fresh = "and not exists(select 1 from aside a where a.entry = {} and a.other = :i and a.kind = 'unread')"
+                m.db.execute(f"""insert or ignore into beside
+                    select child, :g from link where parent = :i and kind = 'rests_on' {fresh.format("child")}
+                    union select child, :g from beside where parent = :i {fresh.format("child")}""",
+                             {"g": g, "i": i})
+                m.db.execute(f"""insert or ignore into aside select entry, :g, 'unlisted' from aside x
+                    where other = :i and kind = 'unlisted' {fresh.format("x.entry")}""", {"g": g, "i": i})
+                m._memo.clear()
+            return new
+
+    def hinges_on(self, number):
+        """The open questions whose answer, one way or the other, would put this entry on hold or
+        bring a warning with it. Found by trying both answers and undoing them."""
+        m = self.memory
+
+        def outcome():
+            i = m._find_id(OWNER, number)
+            return m._state(OWNER, i)[0], len(self.unlisted_changes(number))
+        found = []
+        with m._tx():
+            now = outcome()
+            for q in self.questions():
+                for yes in (True, False):
+                    try:
+                        with m._tx():
+                            self.answer(q.number, yes)
+                            then = outcome()
+                            raise _Undo
+                    except _Undo:
+                        pass
+                    if then != now:
+                        found.append(q)
+                        break
+        return found
 
     def allow(self, who, labels=()):
         """Set the labels an assistant has. This replaces the ones it had."""

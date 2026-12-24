@@ -23,6 +23,10 @@ changes only when the owner decides so.
   again. The program cannot tell a forgotten fact from one that does not matter. The question ends when
   the assistant opens the change and does the draft again. If it keeps the old words after that, you are
   not asked.
+- **Asks about your corrections.** If you tell the assistant that something you saved has changed, it can't
+  change your entry itself. It asks you to say yes or no, and your entry stands until you do. Approving a
+  draft that depends on the answer shows you the question first. You can still approve the draft as it is,
+  with the second command it prints.
 - **Says nothing.** See "What it does not catch". Approving also does not ask who the draft is for, so
   check that yourself if it is based on something private.
 
@@ -71,7 +75,8 @@ leaves out the fee. The owner changes the fee to 5.
 
 ## What it does not catch
 
-- A change nobody recorded, such as one only mentioned in chat, or saved without saying what it replaces.
+- A change nobody recorded, such as one you mention that the assistant does not ask you about, or one saved
+  without saying what it replaces.
 - A correction that is taken back and then entered again. Until the new value is saved as replacing the
   earlier fact, the earlier fact stands, and an old draft may go out without a question.
 - A fact only seen in search results, not opened, unless the draft lists it.
