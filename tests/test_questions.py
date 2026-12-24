@@ -49,7 +49,7 @@ class Questions(unittest.TestCase):
         self.assertEqual([x.number for x in self.owner.questions()], [q])   # trying left nothing
 
     def test_a_question_does_not_touch_a_draft_that_read_the_entry_and_did_not_list_it(self):
-        note = self.write("dock 2", [self.four], "Pallets leave Tuesday", [])
+        note = self.write("note", [self.four], "Pallets leave Tuesday", [])
         _, q = self.ask()
         self.assertEqual(self.hinges(note), [])
         self.owner.answer(q, True)
