@@ -1,7 +1,7 @@
 """An assistant can ask to change what the owner wrote. Only the owner's yes changes it."""
 import unittest
 
-from agent_memory import Memory, NotAllowed, run
+from agent_memory import Memory, NotAllowed, NotFound, run
 
 
 class Questions(unittest.TestCase):
@@ -35,6 +35,17 @@ class Questions(unittest.TestCase):
 
     def state(self, n):
         return self.owner.open(n)[0].state
+
+    def test_a_question_is_as_limited_as_the_entry_it_asks_about_though_its_job_never_opened_it(self):
+        self.owner.allow("desk", ["plan"])
+        self.owner.allow("other")
+        price = self.owner.add("Price is 4", labels=["plan"]).number
+        s = self.job("told")
+        with s.reply():
+            asked = s.add("Price is 5", [price]).number
+        self.assertEqual(self.owner.open(asked)[0].labels, ("plan",))
+        with self.assertRaises(NotFound):
+            self.memory.session("other").open(asked)
 
     def hinges(self, n):
         return [q.number for q in self.owner.hinges_on(n)]
