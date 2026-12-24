@@ -40,6 +40,45 @@ class Orders(unittest.TestCase):
                 results = {self.play(job, order) for order in itertools.permutations(names)} - {None}
                 self.assertLessEqual(len(results), 1, names)
 
+    def test_the_same_words_again_never_need_less(self):
+        """A draft, then a correction, then the same draft once more, without saying what it replaces.
+        Whatever the job read in between, a wait must stay a wait and a warning must not go away."""
+        lists = (None, [], ["sub"], ["total"], ["four"], ["five"])
+        for read, by_job, then, how in itertools.product(
+                (["four", "sub"], ["total"], ["total", "sub"]), (False, True),
+                ([], ["five"], ["known"], ["five", "known"], ["four", "five"]),
+                ("same connection", "connected again", "calls may overlap")):
+            for first, second in itertools.product(lists[:-1], lists):
+                m, numbers = Memory(":memory:"), {}
+                self.addCleanup(m.close)
+                m.owner().allow("p")
+                other = m.session("p", "a")
+                for name, text, uses in (("four", "Freight is 4", []), ("sub", "Subtotal is 100", [])):
+                    numbers[name] = other.add(text, uses=uses).number
+                numbers["total"] = other.add("Total is 104", uses=[numbers["sub"]]).number
+                s = m.session("p", "b", in_order=how != "calls may overlap")
+                listed = lambda uses: None if uses is None else [numbers[u] for u in uses]
+                for n in read:
+                    s.open(numbers[n])
+                draft = s.add("Quote 104", draft=True, uses=listed(first)).number
+                numbers["five"] = (s if by_job else m.owner()).add("Freight is 5", [numbers["four"]]).number
+                numbers["known"] = m.session("p", "c").add("Seen", uses=[numbers["five"]]).number
+                if how == "connected again":
+                    s = m.session("p", "b")
+                before = self.verdict(m, draft)
+                for n in then:
+                    s.open(numbers[n])
+                with s.reply():
+                    draft = s.add("Quote 104", draft=True, uses=listed(second)).number
+                self.assertGreaterEqual(self.verdict(m, draft), before, (
+                    read, by_job, then, how, first, second))
+
+    def verdict(self, m, draft):
+        """0 if it may go out, 1 with a warning, 2 if it waits."""
+        if m.owner().open(draft)[0].state != "current":
+            return 2
+        return int(bool(m.owner().unlisted_changes(draft)))
+
     def play(self, job, order):
         """Whether the last draft waits, needs a warning or is free. None if a call is refused."""
         m = Memory(":memory:")

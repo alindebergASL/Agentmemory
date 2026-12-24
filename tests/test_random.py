@@ -99,7 +99,11 @@ class Plain:
 
     def news(self, n):
         """Whatever took the place of, or took back, anything under this."""
-        under = self.under(n)
+        under, todo = {n}, [n]
+        while todo:
+            new = self.known(todo.pop()) - under
+            under |= new
+            todo += new
         newer = {k for k in self.order if k in under or self.before(k) & under}
         return (newer | {self.notice[k] for k in newer if k in self.notice})
 
@@ -240,9 +244,11 @@ class RandomHistories(unittest.TestCase):
                     own = new | old
                     credit = (credit | old - plain.news_to(old, late[1])) - plain.news_to(
                         new, (late[1] | old | set(olds) | (uses or set())) - new)
+                for c in same if repeat else ():    # what changed since is no basis for the same words
+                    known -= {k for k in plain.news(c) - plain.known(c) - own if plain.olds(k)}
                 sources, unlisted, unread = plain.basis(
                     known, opened,
-                    set().union(*(credit - plain.news(c) | plain.sources[c] | plain.beside[c] - plain.unread[c]
+                    set().union(*(credit - plain.news(c) | plain.known(c) - plain.unread[c]
                                   for c in same)) if repeat
                     else named.union(credit, *(plain.unread[n] for n in named)),
                     set(olds), uses)
