@@ -75,6 +75,7 @@ leaves out the fee. The owner changes the fee to 5.
 - A new line in a file, even one that says an older line is wrong. It stops only a draft that lists the whole
   file or has no list.
 - The time of a meeting. If you move it, check the notes and the agenda that name the old time.
+- Time passing. A draft that says 'by tomorrow' can still go out weeks later.
 - A change nobody recorded, such as one you mention that the assistant does not ask you about, or one saved
   without saying what it replaces.
 - A correction that is taken back and then entered again. Until the new value is saved as replacing the
