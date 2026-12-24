@@ -625,7 +625,10 @@ class Session:
                                 m._ids("select target from asks where entry = ?", i)}
         if not targets:
             return None
-        added = self._add(text, own, dated, None, uses=[*targets, *(uses or ())])
+        # As limited as what it would replace, as any replacement is, also if this job never opened that.
+        labels = self._writable(self._limits().union(
+            *map(m._labels, [*targets.values(), *(m._find_id(self.who, n) for n in own)])))
+        added = self._add(text, own, dated, labels, uses=[*targets, *(uses or ())])
         i = m._find_id(self.who, added.number)
         m.db.executemany("insert or ignore into asks values(?, ?)", [(i, t) for t in targets.values()])
         # What the same reply saved was written before the owner could answer, as with any change.
