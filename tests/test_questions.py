@@ -48,6 +48,13 @@ class Questions(unittest.TestCase):
         self.assertEqual(self.hinges(self.dispatch), [])
         self.assertEqual([x.number for x in self.owner.questions()], [q])   # trying left nothing
 
+    def test_a_question_does_not_touch_a_draft_that_read_the_entry_and_did_not_list_it(self):
+        note = self.write("dock 2", [self.four], "Pallets leave Tuesday", [])
+        _, q = self.ask()
+        self.assertEqual(self.hinges(note), [])
+        self.owner.answer(q, True)
+        self.assertEqual((self.state(note), len(self.owner.unlisted_changes(note))), ("current", 1))
+
     def test_yes_holds_the_old_quote_and_leaves_the_new_one(self):
         s, q = self.ask()
         with s.reply():

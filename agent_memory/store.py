@@ -984,13 +984,13 @@ class Owner(Session):
             return new
 
     def hinges_on(self, number):
-        """The open questions whose answer, one way or the other, would put this entry on hold or
-        bring a warning with it. Found by trying both answers and undoing them."""
+        """The open questions whose answer, one way or the other, would put this entry on hold.
+        Found by trying both answers and undoing them."""
         m = self.memory
 
         def outcome():
             i = m._find_id(OWNER, number)
-            return m._state(OWNER, i)[0], len(self.unlisted_changes(number))
+            return m._state(OWNER, i)[0]
         found = []
         with m._tx():
             now = outcome()
