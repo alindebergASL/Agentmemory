@@ -2,6 +2,7 @@
 
 The first four checks came with an outside review."""
 import itertools
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -308,6 +309,288 @@ class Releases(unittest.TestCase):
                     later = [job.add("Quote at 5", drafts[:1], draft=True).number,
                              job.add("Another quote at 5", draft=True).number]
                 self.assertTrue(all(map(self.released, later)))
+
+    def test_a_rewrite_does_not_know_a_change_to_what_the_old_draft_used(self):
+        for listed, draft_first in itertools.product((False, True), repeat=2):
+            with self.subTest(listed=listed, draft_first=draft_first):
+                name = f"{listed}-{draft_first}"
+                other, job = (self.memory.session("planner", f"{who}-{name}") for who in ("other", "job"))
+                seven = other.add(f"Meet at 7 {name}").number
+                old = other.add(f"Join us at 7 {name}", draft=True, uses=[seven]).number
+                new = []
+
+                def rewrite():
+                    new.append(job.add(f"Do join us at 7 {name}", [old], draft=True,
+                                       uses=[old] if listed else None).number)
+                with job.reply():       # it opens both only now, so it has read neither
+                    job.open(old)
+                    job.open(seven)
+                    nine = lambda: job.add(f"Meet at 9 {name}", [seven])
+                    for call in (rewrite, nine) if draft_first else (nine, rewrite):
+                        call()
+                self.assertFalse(self.released(new[0]))
+                with job.reply():
+                    new.append(job.add(f"Join us at 9 {name}", new[:1], draft=True).number)
+                self.assertTrue(self.released(new[1]))
+
+    def test_a_draft_does_not_know_a_change_its_reply_makes_to_a_fact_first_read_there(self):
+        """In all orders of opening the fact, or not opening it, changing it and writing."""
+        orders = [*itertools.permutations(("open", "change", "write")),
+                  ("change", "write"), ("write", "change")]
+        for number, (order, how) in enumerate(itertools.product(orders, ("correct", "withdraw"))):
+            with self.subTest(order=order, how=how):
+                fee = self.memory.session("planner", f"fee{number}").add(f"Freight is 4 ({number})").number
+                job, drafts, made = self.memory.session("planner", f"job{number}"), [], []
+
+                def write():
+                    drafts.append(job.add("Total 104", draft=True).number)
+                    drafts.append(job.add("Total 104 with a list", draft=True, uses=[]).number)
+
+                def change():
+                    if how == "withdraw":
+                        job.withdraw(fee)
+                    else:
+                        made.append(job.add(f"Freight is 5 ({number})", [fee]).number)
+                calls = {"open": lambda: job.open(fee), "change": change, "write": write}
+                with job.reply():
+                    for call in order:
+                        try:
+                            calls[call]()
+                        except NotFound:        # it was just withdrawn
+                            pass
+                self.assertEqual(list(map(self.released, drafts)), [False, True])
+                self.assertEqual(len(self.owner.unlisted_changes(drafts[1])), 1)
+                if made:    # the drafts may say 4 or 5, so taking the 5 back does not settle it
+                    self.owner.withdraw(made[0])
+                    self.assertEqual(list(map(self.released, drafts)), [False, True])
+                    [(was, _)] = self.owner.unlisted_changes(drafts[1])
+                    [(held, notice)] = self.owner.why_held(drafts[0])
+                    self.assertEqual({was.number, held.number}, {made[0]})
+                    with job.reply():       # the same words again settle nothing either
+                        job.open(notice.number)
+                    with job.reply():
+                        self.assertEqual(job.add("Total 104", draft=True).number, drafts[0])
+                    self.assertFalse(self.released(drafts[0]))
+                    with job.reply():
+                        again = job.add("Total 104", drafts[:1], draft=True).number
+                    self.assertTrue(self.released(again))
+
+    def test_a_correction_in_place_of_one_that_its_reply_took_back_is_current(self):
+        four = self.job.add("Freight is 4").number
+        five = self.job.add("Freight is 5", [four]).number
+        other = self.memory.session("planner", "other")
+        other.open(four)
+        with other.reply():
+            other.withdraw(five)
+            six = other.add("Freight is 6", [four])
+            quote = other.add("Quote at 4", draft=True).number
+        self.assertEqual(six.state, "current")
+        self.assertFalse(self.released(quote))
+
+    def test_a_change_beside_one_note_is_not_taken_as_known_by_work_built_on_it(self):
+        dock = self.job.add("The load uses dock 2").number
+        with self.job.reply():
+            note = self.job.add("Trucks go to dock 2").number
+            self.job.withdraw(dock)
+        later = self.memory.session("planner", "later")
+        with later.reply():
+            plan = later.add("Plan for the trucks", draft=True).number
+            later.add("The plan follows the truck note", uses=[note])
+        self.assertFalse(self.released(plan))
+
+    def test_somebody_else_reading_a_change_does_not_clear_it(self):
+        four = self.fact("Freight is 4")
+        total = self.memory.session("desk").add("Total is 104", uses=[four]).number
+        five = self.fact("Freight is 5", [four])
+        seen = self.memory.session("desk").add("Pricing acknowledged", uses=[five]).number
+        for opened in (False, True):
+            for order in (1, -1):
+                job, saved = self.memory.session("planner"), {}
+                if opened:
+                    job.open(five)
+                calls = [lambda: saved.update(quote=job.add("Quote", draft=True).number),
+                         lambda: job.add("Billing", uses=[total, seen])]
+                with job.reply():
+                    for call in calls[::order]:
+                        call()
+                self.assertEqual(self.released(saved["quote"]), opened)
+        job = self.memory.session("planner", "again")       # nor do the same words once more
+        job.open(total)
+        job.open(seen)
+        self.assertFalse(self.released(job.add("Quote", draft=True).number))
+        job.open(five)
+        self.assertFalse(self.released(job.add("Quote", draft=True).number))
+
+    def test_a_repeat_with_a_list_does_not_loosen_a_draft_without_one(self):
+        for change in ("correct", "new"):
+            for order in itertools.permutations(("none", "empty", "fact")):
+                with self.subTest(change=change, order=order):
+                    four = self.fact(f"Freight is 4 {change} {order}")
+                    job, saved = self.memory.session("planner"), {}
+                    job.open(four)
+                    calls = {"none": lambda: job.add("Quote", draft=True),
+                             "empty": lambda: job.add("Quote", draft=True, uses=[]),
+                             "fact": lambda: job.add(f"Freight {change} {order}",
+                                                     [four] if change == "correct" else [])}
+                    with job.reply():
+                        for name in order:
+                            saved[name] = calls[name]().number
+                    if change == "new":
+                        self.owner.add(f"Freight is 6 {order}", [saved["fact"]])
+                    last = max("none", "empty", key=order.index)
+                    self.assertFalse(self.released(saved[last]))
+
+    def test_the_owner_can_check_and_release_in_one_step(self):
+        """LeanAgent compares what the owner was shown with what stands now, and releases, inside
+        one reply() of the owner. Nobody else can write in between."""
+        four = self.fact("Freight is 4")
+        self.job.open(four)
+        quote = self.job.add("Quote", draft=True, uses=[]).number
+        self.owner.add("Freight is 5", [four])
+        other = Memory(self.path)
+        self.addCleanup(other.close)
+        other.db.execute("pragma busy_timeout = 1")
+        with self.owner.reply():
+            with self.assertRaises(sqlite3.OperationalError):
+                other.owner().add("Freight is 6", [four])
+            self.assertEqual(self.owner.open(quote)[0].state, "current")
+            self.assertEqual(self.owner.why_held(quote), [])
+            self.assertEqual(len(self.owner.unlisted_changes(quote)), 1)
+            with self.owner.release(quote) as text:
+                self.assertEqual(text, "Quote")
+
+    def test_a_reply_is_saved_as_a_whole_or_not_at_all(self):
+        four = self.fact("Freight is 4")
+        self.job.open(four)
+        quote = self.job.add("Quote at 4", draft=True).number
+        five = self.job.add("Freight is 5", [four]).number
+        other = Memory(self.path)
+        self.addCleanup(other.close)
+        other.db.execute("pragma busy_timeout = 1")
+        self.assertFalse(self.released(quote))
+        with self.assertRaises(KeyboardInterrupt):
+            with self.job.reply():
+                self.job.withdraw(five)
+                gone = self.job.add("Freight is 6", [four]).number
+                with self.assertRaises(sqlite3.OperationalError):       # others wait
+                    other.owner().open(quote)
+                raise KeyboardInterrupt
+        self.assertEqual(self.owner.open(five)[0].state, "current")
+        self.assertFalse(self.released(quote))
+        with self.assertRaises(NotFound):
+            self.owner.open(gone)
+        # The place in the log is used again. Its new entry was not read by this job.
+        six = self.owner.add("Freight is 6", [five]).number
+        self.assertFalse(self.released(self.job.add("Quote at 5", draft=True).number))
+        self.job.open(six)
+        self.assertTrue(self.released(self.job.add("Quote at 6", draft=True).number))
+        with self.job.reply(), self.assertRaises(NotAllowed):
+            with self.memory.session("planner").reply():
+                pass
+
+    def test_nothing_changes_while_the_owner_is_warned(self):
+        listed, left = self.fact("Subtotal is 100"), self.fact("Freight is 4")
+        self.job.open(listed)
+        self.job.open(left)
+        quote = self.job.add("Quote", draft=True, uses=[listed]).number
+        self.owner.add("Freight is 5", [left])
+        with self.assertRaises(NotAllowed):
+            with self.owner.release(quote, warn=lambda was, now: self.owner.add("101", [listed])):
+                self.fail("released")
+        self.assertEqual(self.owner.open(listed)[0].state, "current")
+        self.assertTrue(self.released(quote))
+
+    def test_one_change_to_two_facts_shows_both(self):
+        room, hour = self.fact("Room 2"), self.fact("Starts at 9")
+        self.job.open(room)
+        self.job.open(hour)
+        held = self.job.add("Room 2 at 9", draft=True).number
+        warned = self.job.add("Three badges", draft=True, uses=[]).number
+        self.owner.add("Room 4 at 10", [room, hour])
+        for changes in (self.owner.why_held(held), self.owner.unlisted_changes(warned)):
+            self.assertEqual([(was.text, now.text) for was, now in changes],
+                             [("Room 2", "Room 4 at 10"), ("Starts at 9", "Room 4 at 10")])
+
+    def one_reply(self, name, order):
+        """A total, the fee under it and a dock plan with a list, saved by one reply in this order."""
+        job, saved = self.memory.session("planner", name), {}
+        with job.reply():
+            for what in order:
+                saved[what] = job.add(f"{what} {name}", uses=[] if what == "dock" else None,
+                                      draft=what == "dock").number
+        return job, saved
+
+    def test_facts_saved_by_one_reply_count_the_same_in_any_order(self):
+        for order in itertools.permutations(("total", "fee", "dock")):
+            for uses in (True, False):
+                with self.subTest(order=order, uses=uses):
+                    name = "-".join(order) + f"-{uses}"
+                    _, saved = self.one_reply(name, order)
+                    later = self.memory.session("planner", f"later-{name}")
+                    later.open(saved["total"])
+                    quote = later.add(f"Quote {name}", draft=True,
+                                      uses=[saved["total"]] if uses else None).number
+                    self.assertTrue(self.released(quote))
+                    told = self.owner.add(f"new fee {name}", [saved["fee"]])
+                    self.assertFalse(self.released(quote))
+                    self.assertLessEqual({saved["total"], quote}, {e.number for e in told.held.entries})
+                    self.assertLessEqual({saved["total"], quote}, {e.number for e in self.owner.held()})
+                    self.assertTrue(self.released(saved["dock"]))       # it gave a list
+                    self.assertEqual(len(self.owner.unlisted_changes(saved["dock"])), 1)
+                    later.open(told.number)
+                    total = later.add(f"new total {name}", [saved["total"]]).number
+                    self.assertTrue(self.released(total))
+                    self.owner.withdraw(told.number)
+
+    def test_a_later_reply_is_not_linked(self):
+        with self.job.reply():
+            menu = self.job.add("Lunch menu").number
+        with self.job.reply():
+            fee = self.job.add("Freight fee is 4").number
+        self.fact("Freight fee is 5", [fee])
+        self.assertTrue(self.released(menu))
+
+    def test_a_repeat_gives_back_the_entry_and_keeps_every_warning(self):
+        for repeat_first in (True, False):
+            with self.subTest(repeat_first=repeat_first):
+                name = f"repeat-{repeat_first}"
+                dock = self.fact(f"dock 2 {name}")
+                job = self.memory.session("planner", name)
+                with job.reply():
+                    job.open(dock)
+                save = lambda: job.add(f"Charge 4 {name}", draft=True, uses=[]).number
+                with job.reply():
+                    quote = save()
+                three = self.owner.add(f"dock 3 {name}", [dock]).number
+                with job.reply():
+                    job.open(three)
+                fee = []
+                for _ in range(2):      # and the whole reply once more
+                    with job.reply():
+                        note = lambda: fee.append(job.add(f"Freight 4 {name}").number)
+                        for call in (save, note) if repeat_first else (note, save):
+                            call()
+                    self.assertEqual(save(), quote)
+                self.assertEqual(*fee)
+                five = self.owner.add(f"Freight 5 {name}", [fee[0]]).number
+                self.assertTrue(self.released(quote))
+                self.assertEqual([(was.number, now.number) for was, now in self.owner.unlisted_changes(quote)],
+                                 [(dock, three), (fee[0], five)])
+
+    def test_a_file_from_before_these_links_opens_and_gets_them(self):
+        old = self.job.add("Freight fee is 4").number
+        quote = self.job.add("Quote at 4", draft=True).number
+        self.fact("Freight fee is 5", [old])
+        self.memory.db.execute("drop table beside")
+        again = Memory(self.path)
+        self.addCleanup(again.close)
+        self.assertEqual(again.owner().open(quote)[0].state, "on hold")
+        job = again.session("planner", "new")
+        with job.reply():
+            total = job.add("Total is 14").number
+            fee = job.add("Fee is 4").number
+        again.owner().add("Fee is 5", [fee])
+        self.assertEqual(again.owner().open(total)[0].state, "on hold")
 
     def test_a_new_fact_does_not_hold_a_draft_from_the_same_reply(self):
         self.job.open(self.fact("Freight fee is 4"))

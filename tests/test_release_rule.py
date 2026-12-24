@@ -1,8 +1,11 @@
 """Cases for RELEASE_RULE.md: its numbered points, its lists, and what Claude can be promised.
 
 The example at the top of that page, with its repeats and late saves, has its own checks elsewhere.
-Outside `Lists`, no draft comes with a list of the facts it uses, so everything its writer opened
-or saved counts.
+Outside `Lists`, `DoneAgain` and `OneReply`, no draft comes with a list of the facts it uses, so
+everything its writer opened or saved counts.
+
+Where the page says that LeanAgent asks the owner first, the memory only hands over the change. The
+question itself, and the second command that answers it, are tested in LeanAgent.
 
 Written from the page, not from the code. When one fails, decide which of the two is wrong before
 changing either. Each test is a short story that ends in `goes_out` or `waits`.
@@ -221,6 +224,73 @@ class Lists(Story):
         self.waits(draft)
 
 
+class DoneAgain(Story):
+    """A purchase or a quote, done again after a later reply of the same job has read the change."""
+
+    def setUp(self):
+        super().setUp()
+        self.fee = self.fact("The fee is 4")
+        self.writer.open(self.fee)
+
+    def first(self, uses):
+        """A draft, then the change to the fee, which the writer opens."""
+        self.old = self.again("Buy from Northfield", uses)
+        self.five = self.fact("The fee is 5", [self.fee])
+        self.writer.open(self.five)
+
+    def again(self, text, uses, replaces=()):
+        return self.writer.add(text, replaces, draft=True, uses=uses).number
+
+    def changes(self, number):
+        self.goes_out(number)
+        return [(was.text, now.text) for was, now in self.owner.unlisted_changes(number)]
+
+    def test_the_same_words_that_name_the_old_draft_and_list_the_change(self):
+        self.first([self.fee])
+        new = self.again("Buy from Northfield", [self.five], [self.old])
+        self.assertEqual(self.changes(new), [])
+        self.waits(self.old)
+
+    def test_the_same_words_that_do_not_name_the_old_draft(self):
+        for listing in (True, False):
+            with self.subTest(listing=listing):
+                self.writer = self.connect(f"purchase-{listing}")
+                self.fee = self.fact(f"The fee is 4, {listing}")
+                self.writer.open(self.fee)
+                self.first([self.fee] if listing else None)
+                self.waits(self.again("Buy from Northfield", [self.five] if listing else None))
+
+    def test_naming_the_old_draft_without_listing_the_change(self):
+        for listed in ("nothing", "old-fee"):
+            for text in ("Buy from Northfield", "A quote at 5"):
+                with self.subTest(listed=listed, text=text):
+                    self.writer = self.connect(f"{listed}-{len(text)}")
+                    self.fee = self.fact(f"The fee is 4, {listed}, {text}")
+                    self.writer.open(self.fee)
+                    self.first([self.fee])
+                    self.waits(self.again(text, [] if listed == "nothing" else [self.fee], [self.old]))
+
+    def test_naming_the_old_draft_with_no_list(self):
+        self.first(None)
+        self.goes_out(self.again("Buy from Northfield", None, [self.old]))
+
+    def test_other_words_that_name_no_draft_are_judged_by_their_own_list(self):
+        self.first([self.fee])
+        self.goes_out(self.again("A quote at 5", [self.five]))
+        self.goes_out(self.again("A quote at 5, delivery included", []))
+        self.waits(self.again("A quote at 5, before tax", [self.fee]))
+        self.waits(self.old)
+
+    def test_the_owner_is_asked_until_the_draft_is_done_again(self):
+        """Then no more, even if it keeps the old words. The same words alone do not end it."""
+        self.first([])
+        change = [("The fee is 4", "The fee is 5")]
+        self.assertEqual(self.changes(self.old), change)
+        repeat = self.again("Buy from Northfield", [])
+        self.assertEqual(self.changes(repeat), change)
+        self.assertEqual(self.changes(self.again("Buy from Northfield", [], [repeat])), [])
+
+
 class OneReply(Story):
     """One reply changes a fact its job had read and saves a draft, in either order. The model wrote
     both before it saw an answer to either."""
@@ -279,6 +349,89 @@ class OneReply(Story):
             with self.owner.release(draft, warn=lambda was, now: found.append(now.text)):
                 pass
             self.assertEqual(found, ["The meeting is at 9"])
+
+    def test_a_new_fact_from_the_same_reply_counts_in_either_order(self):
+        for uses, draft_first in ((None, True), (None, False), ([], True), ([], False)):
+            with self.subTest(uses=uses, draft_first=draft_first):
+                writer = self.connect(f"{uses is None}-{draft_first}")
+                save = lambda: writer.add("Menu for 12", draft=True, uses=uses).number
+                with writer.reply():
+                    draft = save() if draft_first else None
+                    lunch = writer.add("Lunch is at 12").number
+                    draft = draft or save()
+                self.fact("Lunch is at 1", [lunch])
+                if uses is None:
+                    self.waits(draft)
+                else:
+                    self.goes_out(draft)
+                    self.assertEqual(len(self.owner.unlisted_changes(draft)), 1)
+
+    def test_a_fact_the_job_had_not_read_before_that_reply(self):
+        """Not even when a note from another job, which the draft uses, left the fact off its list."""
+        dock = self.fact("Pallets leave dock 2")
+        helper = self.memory.session("helper", "costs")
+        fee = helper.add("The fee is 4").number
+        total = helper.add("The total is 14", uses=[dock]).number
+        for uses in (None, [total]):
+            with self.subTest(uses=uses):
+                writer = self.connect(f"quote-{uses is None}")
+                with writer.reply():
+                    writer.open(total)
+                with writer.reply():
+                    five = writer.add("The fee is 5", [fee]).number
+                    quote = writer.add("Quote at 14", draft=True, uses=uses).number
+                if uses is None:
+                    self.waits(quote)
+                else:
+                    self.goes_out(quote)
+                    self.assertEqual(len(self.owner.unlisted_changes(quote)), 1)
+                self.owner.withdraw(five)       # and the quote may say 5
+                if uses is None:
+                    self.waits(quote)
+                else:
+                    self.goes_out(quote)
+                    self.assertEqual([was.text for was, _ in self.owner.unlisted_changes(quote)],
+                                     ["The fee is 5"])
+
+    def test_the_correction_is_later_taken_back(self):
+        for writer, draft in self.both_orders(self.correct):
+            [(_, nine)] = self.owner.why_held(draft)
+            self.owner.withdraw(nine.number)
+            self.waits(draft)       # it may say 9
+
+    def draft_before_fact(self, uses, earlier=False):
+        """A draft, and a fact saved after it: in the same reply, or in the next one."""
+        writer = self.connect(f"{uses is None}-{earlier}")
+        with writer.reply():
+            draft = writer.add("Menu for 12", draft=True, uses=uses).number
+            lunch = None if earlier else writer.add("Lunch is at 12").number
+        if earlier:
+            with writer.reply():
+                lunch = writer.add("Lunch is at 12").number
+        return draft, lunch
+
+    def test_the_same_when_the_new_fact_is_withdrawn_and_for_work_based_on_the_draft(self):
+        for uses in (None, []):
+            with self.subTest(uses=uses):
+                draft, lunch = self.draft_before_fact(uses)
+                helper = self.memory.session("helper", f"handout-{uses is None}")
+                helper.open(draft)
+                handout = helper.add("Handout with the menu", draft=True, uses=[draft]).number
+                self.owner.withdraw(lunch)
+                for work in (draft, handout):
+                    if uses is None:
+                        self.waits(work)
+                    else:
+                        self.goes_out(work)
+                        self.assertEqual(len(self.owner.unlisted_changes(work)), 1)
+
+    def test_a_fact_from_a_later_reply_does_not_count_for_the_draft(self):
+        for uses in (None, []):
+            with self.subTest(uses=uses):
+                draft, lunch = self.draft_before_fact(uses, earlier=True)
+                self.fact("Lunch is at 1", [lunch])
+                self.goes_out(draft)
+                self.assertEqual(self.owner.unlisted_changes(draft), [])
 
     def test_a_new_fact_that_changes_nothing_does_not_hold_the_draft(self):
         with self.writer.reply():
@@ -549,7 +702,24 @@ class Point6Moment(Story):
         self.waits(draft)
 
 
-class Point7NothingElse(Story):
+class Point7OwnersFacts(Story):
+    def test_the_assistant_cannot_replace_or_take_back_a_fact_the_owner_saved(self):
+        day, draft = self.agenda()
+        with self.assertRaises(NotAllowed):
+            self.writer.add("The meeting is on Thursday", [day])
+        with self.assertRaises(NotAllowed):
+            self.writer.withdraw(day)
+        self.assertEqual(self.owner.open(day)[0].state, "current")
+        self.goes_out(draft)
+        self.assertEqual(self.owner.unlisted_changes(draft), [])
+
+    def test_the_owner_corrects_it(self):
+        day, draft = self.agenda()
+        self.fact("The meeting is on Thursday", [day])
+        self.waits(draft)
+
+
+class Point8NothingElse(Story):
     def test_a_fact_the_writer_never_saw_changes(self):
         _, draft = self.agenda()
         self.fact("Parking costs 5", [self.fact("Parking costs 4")])
@@ -652,35 +822,22 @@ class NotCaught(Story):
         self.fact("The meeting has moved to Thursday")
         self.goes_out(draft)
 
+    def test_a_correction_that_is_taken_back_and_entered_again(self):
+        day, draft = self.agenda()
+        thursday = self.fact("The meeting is on Thursday", [day])
+        self.waits(draft)
+        self.owner.withdraw(thursday)
+        friday = self.fact("The meeting is on Friday")
+        self.goes_out(draft)
+        self.assertEqual(self.owner.unlisted_changes(draft), [])
+        self.fact("The meeting is on Friday after all", [day, friday])      # now it says what it replaces
+        self.waits(draft)
+
     def test_claude_saves_an_old_text_after_opening_its_own_correction(self):
         claude = self.connect("chat", in_order=False)
         day = claude.add("The meeting is on Tuesday").number
         claude.open(claude.add("The meeting is on Thursday", [day]).number)
         self.goes_out(claude.add("Agenda for Tuesday").number)
-
-    def test_a_new_fact_saved_after_the_draft_in_the_same_reply(self):
-        for uses in (None, []):
-            with self.subTest(uses=uses):
-                writer = self.connect("no-list" if uses is None else "list")
-                with writer.reply():
-                    draft = writer.add("Menu for 12", draft=True, uses=uses).number
-                    lunch = writer.add("Lunch is at 12").number
-                self.fact("Lunch is at 1", [lunch])
-                self.goes_out(draft)
-                self.assertEqual(self.owner.unlisted_changes(draft), [])
-
-    def test_a_fact_another_jobs_note_left_out_and_the_drafts_reply_changes_first(self):
-        dock = self.fact("Pallets leave dock 2")
-        fee = self.writer.add("The fee is 4").number
-        total = self.writer.add("The total is 14", uses=[dock]).number
-        other = self.connect("quote")
-        with other.reply():
-            other.open(total)
-        with other.reply():
-            other.add("The fee is 5", [fee])
-            quote = other.add("Quote at 14", draft=True, uses=[total]).number
-        self.goes_out(quote)
-        self.assertEqual(self.owner.unlisted_changes(quote), [])
 
     def test_a_mistake_fixed_only_in_a_draft(self):
         _, agenda = self.agenda()
